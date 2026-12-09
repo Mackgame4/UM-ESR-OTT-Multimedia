@@ -65,6 +65,10 @@ def main():
     def contents(log):
         return Path(log.name).read_text()
 
+    def video_started(name, stream):
+        path = session / (name + "-video.log")
+        return path.exists() and ("VIDEO_START stream=" + stream) in path.read_text()
+
     try:
         for node, name in devices.items():
             pidfile = session / (name + ".pid")
@@ -128,17 +132,22 @@ def main():
         c1_id = next(n for n, name in devices.items() if name == "C1")
         cmd(c1_id, "ping", "-c", "1", "-W", "3", "10.0.4.20")
         movie = ROOT / "videos/movie.Mjpeg"
-        video_args = ["--video", str(movie)] if movie.exists() else []
+        if not movie.exists():
+            raise RuntimeError("Copy videos/movie.Mjpeg before the two-server streaming test")
+        second_movie = ROOT / "videos/movie-2.Mjpeg"
+        if not second_movie.exists():
+            raise RuntimeError("Copy videos/movie-2.Mjpeg before the two-server streaming test")
+        video_args = ["--video", "video1=" + str(movie), "--video", "video2=" + str(second_movie)]
         server, server_log = app("Server1", "--id", "Server1", "--controller",
                                  "--core-session", str(session), *video_args)
         wait_for(lambda: "Bootstrapper TCP" in contents(server_log))
-        wait_for(lambda: (session / "R3-ott.log").exists())
+        wait_for(lambda: (session / "R3-Server1-ott.log").exists())
         client, client_log = app("C1", "10.0.4.20", "--id", "C1")
         wait_for(lambda: "RX HELLO de R3" in contents(client_log))
         second, second_log = app("C2", "10.0.4.20", "--id", "C2")
         wait_for(lambda: "RX HELLO de R3" in contents(second_log))
         for router in ("R9", "R7", "R4"):
-            wait_for(lambda router=router: (session / (router + "-ott.log")).exists())
+            wait_for(lambda router=router: (session / (router + "-Server1-ott.log")).exists())
 
         def deliver(process, recipients, text, source):
             deadline = time.monotonic() + 25
@@ -154,12 +163,31 @@ def main():
         deliver(server, (client_log, second_log), "CORE multicast test", "Server1")
         deliver(client, (server_log,), "CORE bootstrap test", "C1")
         assert "CORE bootstrap test" not in contents(second_log), "Client uplink leaked to C2"
-        server.stdin.write("/ping\n")
+        server.stdin.write("/ping video1\n")
         server.stdin.flush()
         wait_for(lambda: "C1: OK |" in contents(server_log) and "C2: OK |" in contents(server_log))
-        if movie.exists():
-            for name in ("C1", "C2"):
-                wait_for(lambda name=name: "VIDEO_START" in (session / (name + "-video.log")).read_text())
+        for name in ("C1", "C2"):
+            wait_for(lambda name=name: video_started(name, "video1"))
+        third, third_log = app("C3", "10.0.4.20", "--id", "C3", "--stream", "video2")
+        server2, server2_log = app("Server2", "--id", "Server2", "--controller",
+                                   "--core-session", str(session), *video_args)
+        wait_for(lambda: "Bootstrapper TCP" in contents(server2_log))
+        extras = [(third, third_log)]
+        for name, stream in (("C4", "video1"), ("C5", "video2"), ("C6", "video2")):
+            extras.append(app(name, "10.0.3.21", "--id", name, "--stream", stream))
+        for name, stream in (("C3", "video2"), ("C4", "video1"), ("C5", "video2"), ("C6", "video2")):
+            wait_for(lambda name=name, stream=stream: video_started(name, stream), timeout=30)
+        deliver(server2, (extras[1][1],), "CORE second-server test", "Server2")
+        assert "CORE second-server test" not in contents(client_log), "Cross-server leakage"
+        server.stdin.write("/ping video2\n")
+        server.stdin.flush()
+        server2.stdin.write("/ping video1\n/ping video2\n")
+        server2.stdin.flush()
+        wait_for(lambda: "C3: OK |" in contents(server_log))
+        wait_for(lambda: all(name + ": OK |" in contents(server2_log) for name in ("C4", "C5", "C6")))
+        third.stdin.write("/quit\n")
+        third.stdin.flush()
+        third.wait(timeout=10)
         client.stdin.write("/quit\n")
         client.stdin.flush()
         client.wait(timeout=10)
@@ -170,9 +198,21 @@ def main():
         server.stdin.write("/quit\n")
         server.stdin.flush()
         server.wait(timeout=15)
-        if client.returncode or second.returncode or server.returncode:
+        # A first controller shutting down must not kill the other channel's
+        # agents in the same router namespaces. A new UDP subscriber proves it.
+        survivor, survivor_log = app("C9", "10.0.3.21", "--id", "C9", "--stream", "video2")
+        wait_for(lambda: video_started("C9", "video2"), timeout=30)
+        deliver(server2, (extras[1][1],), "CORE survives first-server shutdown", "Server2")
+        for process, _ in extras[1:] + [(survivor, survivor_log)]:
+            process.stdin.write("/quit\n")
+            process.stdin.flush()
+            process.wait(timeout=10)
+        server2.stdin.write("/quit\n")
+        server2.stdin.flush()
+        server2.wait(timeout=15)
+        if any(process.returncode for process in processes):
             raise RuntimeError("Application exited unsuccessfully")
-        print("PASS: full XML underlay; control agents; on-demand routes; multicast C1/C2; isolated uplink; ROUTE_PING/PONG; LEAVE")
+        print("PASS: two concurrent servers; two videos each; shared router channels; multicast; per-stream PING; independent server shutdown; LEAVE")
     finally:
         print("CORE test logs:", session)
         for process in processes:

@@ -15,7 +15,8 @@ class VideoPlayer:
         self.Image, self.ImageTk = Image, ImageTk
         self.transport, self.stopped = transport, stopped
         self.frames = queue.Queue(maxsize=1)
-        self.root.title("OTT Live — " + transport.node.node_id)
+        self.root.title("OTT Live — {}/{} — {}".format(getattr(transport.node, "overlay_server", "server"),
+                                                     transport.node.active_stream, transport.node.node_id))
         self.label = tk.Label(self.root, text="À espera de vídeo live...")
         self.label.pack()
         self.status = tk.Label(self.root, text="UDP • sem retransmissões")

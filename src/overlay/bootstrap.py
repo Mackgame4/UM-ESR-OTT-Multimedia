@@ -5,6 +5,7 @@ import socket
 import socketserver
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from src.config import CONNECT_TIMEOUT
 from src.network.tcp import TCPConnection
@@ -24,12 +25,37 @@ def request(address, node_id, kind="REGISTER", **fields):
             raise OSError("Bootstrapper desligado sem resposta")
         if response["type"] == "ERROR":
             raise ValueError(response["text"])
-        expected = "NEIGHBOURS" if kind in ("REGISTER", "ROUTE_REQUEST", "ROUTE_WITHDRAW") else "ACK"
+        expected = ("CATALOG" if kind == "CATALOG" else
+                    "NEIGHBOURS" if kind in ("REGISTER", "ROUTE_REQUEST", "ROUTE_WITHDRAW") else "ACK")
         if response["type"] != expected:
             raise ValueError("Resposta inesperada do bootstrapper")
         return response
     finally:
         connection.close()
+
+
+def connect_neighbours(node, neighbours):
+    def connect(peer):
+        try:
+            node.ensure_neighbour(peer["node_id"], peer["host"], peer["port"])
+        except OSError as exc:
+            LOGGER.warning("[%s] Vizinho %s indisponivel; nova tentativa: %s", node.node_id, peer["node_id"], exc)
+    if neighbours:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(connect, neighbours))
+
+
+def install_state(node, state, connect=True):
+    selected = node.active_stream
+    for route in state.get("routes", [state["routing"]] if "routing" in state else []):
+        node.configure_routing(**route)
+    if selected in node._routes:
+        node.active_stream, node._routing = selected, node._routes[selected]
+    if node.media:
+        for plan in state.get("media_routes", [state["media"]] if "media" in state else []):
+            node.media.configure(plan)
+    if connect:
+        connect_neighbours(node, state["neighbours"])
 
 
 class BootstrapController:
@@ -83,7 +109,8 @@ class BootstrapController:
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         if self.routes:
-            self.routes.register(self.node_id, {}, udp_port=getattr(getattr(self.node, "media", None), "port", None))
+            self.routes.register(self.node_id, {}, udp_port=getattr(getattr(self.node, "media", None), "port", None),
+                                 tcp_port=getattr(self.node, "port", None))
             self._apply_root()
             self.worker = threading.Thread(target=self._maintain, daemon=True)
             self.worker.start()
@@ -103,7 +130,7 @@ class BootstrapController:
         if self.routes:
             self.routes.recompute()
             active = self.routes.active()
-            used = set(self.routes.parents) | set(self.routes.parents.values())
+            used = self.routes.used_nodes()
             return [(self.node_id, "CONTROLLER / STREAM SERVER")] + [
                 (name, ("OVERLAY ROUTER" if name in used else "CONTROL ONLY") if entry.get("router")
                  and name in active else "OVERLAY CLIENT" if name in active else "OFFLINE")
@@ -132,6 +159,12 @@ class BootstrapController:
     def handle(self, connection, message):
         name = message["node_id"]
         entry = self.config["nodes"].get(name)
+        if message["type"] == "CATALOG" and entry is not None:
+            connection.send("CATALOG", self.node_id, "", server_id=self.node_id,
+                            catalog=list(self.routes.streams) if self.routes else ["default"],
+                            tcp_port=getattr(self.node, "port", entry["port"]),
+                            udp_port=getattr(getattr(self.node, "media", None), "port", self.config.get("udp_port", 6000)))
+            return
         if entry is None or name == self.node_id:
             raise ValueError("Identificador não autorizado: " + name)
         if self.routes:
@@ -180,9 +213,7 @@ class BootstrapController:
     def _apply_root(self):
         if self.node:
             state = self.routes.snapshot(self.node_id)
-            self.node.configure_routing(**state["routing"])
-            if self.node.media:
-                self.node.media.configure(state["media"])
+            install_state(self.node, state, connect=False)
 
     def _maintain(self):
         while not self._stop.is_set():
@@ -196,8 +227,11 @@ class BootstrapController:
             try:
                 reports = self.probe(self.routes.targets(self.node_id))
                 self.routes.register(self.node_id, reports,
-                                     udp_port=getattr(getattr(self.node, "media", None), "port", None))
+                                     udp_port=getattr(getattr(self.node, "media", None), "port", None),
+                                     tcp_port=getattr(self.node, "port", None))
                 self._apply_root()
+                if self.node:
+                    connect_neighbours(self.node, self.routes.snapshot(self.node_id)["neighbours"])
             except OSError as exc:
                 LOGGER.error("Monitorização indisponível: %s", exc)
             if self._stop.wait(self.interval):
@@ -207,13 +241,12 @@ class BootstrapController:
         name, kind = message["node_id"], message["type"]
         if kind == "REGISTER":
             first = name not in self.routes.active()
-            self.routes.register(name, message.get("links", {}), udp_port=message.get("udp_port"))
+            self.routes.register(name, message.get("links", {}), udp_port=message.get("udp_port"),
+                                 tcp_port=message.get("tcp_port"))
             if first:
                 LOGGER.info("[%s] REGISTER %s", self.node_id, name)
         elif kind in ("ROUTE_REQUEST", "ROUTE_WITHDRAW"):
-            if message.get("stream_id", "default") != "default":
-                raise ValueError("Stream desconhecida")
-            self.routes.subscribe(name, kind == "ROUTE_REQUEST")
+            self.routes.subscribe(name, kind == "ROUTE_REQUEST", message.get("stream_id", self.routes.default_stream))
         elif kind == "LEAVE":
             self.routes.leave(name)
             self._apply_root()
@@ -227,7 +260,7 @@ class BootstrapController:
 
 
 class BootstrapClient:
-    def __init__(self, node, address, interval=2, probe=sample):
+    def __init__(self, node, address, interval=2, probe=sample, stream_id=None):
         self.node = node
         self.address = address
         self.interval = interval
@@ -236,7 +269,9 @@ class BootstrapClient:
         self.probe = probe
         self.targets = []
         self.dynamic = False
-        self.subscribed = False
+        self.stream_id = stream_id
+        self.catalog = []
+        self.subscriptions = set()
         self._refresh_lock = threading.Lock()
 
     def start(self):
@@ -248,35 +283,38 @@ class BootstrapClient:
     def refresh(self):
         with self._refresh_lock:
             response = request(self.address, self.node.node_id, links=self.probe(self.targets),
-                               udp_port=getattr(self.node.media, "port", None))
+                               udp_port=getattr(self.node.media, "port", None), tcp_port=self.node.port)
             first = not self.dynamic and response.get("dynamic", False)
             self.dynamic = response.get("dynamic", False)
             self.targets = response.get("probe_targets", [])
+            self.catalog = response.get("catalog", ["default"])
             if first and response["routing"]["role"] == "client":
-                self.subscribed = True
-            if self.dynamic and self.subscribed:
-                response = request(self.address, self.node.node_id, "ROUTE_REQUEST", stream_id="default")
+                self.stream_id = self.stream_id or self.catalog[0]
+                if self.stream_id not in self.catalog:
+                    raise ValueError("Stream desconhecida: " + self.stream_id)
+                self.node.active_stream = self.stream_id
+                self.subscriptions.add(self.stream_id)
+            if self.dynamic:
+                for stream in sorted(self.subscriptions):
+                    response = request(self.address, self.node.node_id, "ROUTE_REQUEST", stream_id=stream)
             self._install(response)
 
     def _install(self, response):
-        if "routing" in response:
-            self.node.configure_routing(**response["routing"])
-        if self.node.media and "media" in response:
-            self.node.media.configure(response["media"])
-        for peer in response["neighbours"]:
-            try:
-                self.node.ensure_neighbour(peer["node_id"], peer["host"], peer["port"])
-            except OSError as exc:
-                LOGGER.warning("[%s] Vizinho %s indisponível; nova tentativa: %s",
-                               self.node.node_id, peer["node_id"], exc)
+        install_state(self.node, response)
 
-    def subscribe(self, enabled=True):
+    def subscribe(self, enabled=True, stream_id=None):
         if not self.dynamic:
             raise ValueError("Controlador sem rotas dinâmicas")
         with self._refresh_lock:
+            stream_id = stream_id or self.stream_id
+            if stream_id not in self.catalog:
+                raise ValueError("Stream desconhecida: " + str(stream_id))
             response = request(self.address, self.node.node_id,
-                               "ROUTE_REQUEST" if enabled else "ROUTE_WITHDRAW", stream_id="default")
-            self.subscribed = enabled
+                               "ROUTE_REQUEST" if enabled else "ROUTE_WITHDRAW", stream_id=stream_id)
+            if enabled:
+                self.subscriptions.add(stream_id)
+            else:
+                self.subscriptions.discard(stream_id)
             self._install(response)
 
     def _run(self):

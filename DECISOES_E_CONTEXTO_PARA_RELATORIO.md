@@ -806,3 +806,208 @@ adicional, reconciliar as datas/versões e registar o que altera o estado aqui
 descrito antes de redigir conclusões definitivas.
 
 FIM DO DOSSIÊ
+
+==========================================================================
+17. ATUALIZAÇÃO — CONCORRÊNCIA DE SERVIDORES, MULTI-STREAM E VIZINHOS PERSISTENTES
+==========================================================================
+
+Data: 09/12/2026. Esta secção foi acrescentada depois da validação do enunciado.
+Prevalece sobre as descrições anteriores de uma única stream default, de
+servidores executados separadamente e de ligações existentes apenas na árvore
+ativa. O corpo anterior permanece como registo histórico; não o apresentar
+integralmente como o estado final sem aplicar estas correções.
+
+17.1. Requisitos que motivaram a alteração
+
+A lista mínima do enunciado, página 3, exige pelo menos dois servidores, cada um
+com pelo menos duas streams de vídeo distintas. A passagem simplificada anterior
+a um servidor/fluxo não dispensa este requisito. As páginas 2–3 também pedem
+vizinhos de transporte mantidos ativos, independentemente do tráfego de dados.
+
+17.2. Dois servidores simultâneos nos mesmos routers físicos
+
+A opção implementada é isolamento por servidor. Há um processo de agente por
+(router físico, servidor), que trata todas as streams desse servidor. Não existe
+um agente adicional por stream, cliente ou pedido.
+
+Na topologia atual, por omissão:
+- Server1: bootstrap TCP 5001 no seu IP; vizinhos TCP 5000; vídeo UDP 6000.
+- Server2: bootstrap TCP 5001 no seu IP; vizinhos TCP 5010; vídeo UDP 6010.
+
+Os canais são calculados pela ordem dos nomes dos servidores no inventário,
+com incremento de dez. Os clientes consultam CATALOG no IP indicado, recebem
+as portas e os identificadores das streams e só depois abrem os seus sockets.
+Isso também permite clientes de servidores diferentes no mesmo nó físico.
+
+Não há um único agente partilhado entre controladores: existem processos e
+sockets isolados. Esta decisão é simples e evita sobrescritas, com o compromisso
+de aumentar o número de processos conforme o número de servidores. Para dois
+servidores e dez routers, podem existir vinte agentes. É overhead a discutir
+honestamente, sem chamar CONTROL ONLY a ausência de Python.
+
+O estado lógico é identificado pelo par (servidor, stream). O servidor está
+associado ao processo/canal e ao identificador do controlador; as tabelas nesse
+processo são indexadas por stream. Os datagramas também distinguem controlador
+(e portanto fonte) e stream. Terminar Server1 não termina os agentes de Server2.
+Não foi acrescentada eleição, replicação ou migração automática de conteúdo.
+
+17.3. Catálogo e seleção de vídeos
+
+--video pode ser repetido com NOME=FICHEIRO. Cada entrada cria uma fonte de vídeo
+independente, com um único leitor/relógio partilhado por todos os seus clientes.
+O cliente escolhe --stream NOME; se o omitir, seleciona a primeira do catálogo.
+O uso antigo de um único --video FICHEIRO continua a criar default.
+
+O ficheiro fornecido pelo utilizador é videos/movie-2.Mjpeg, com essa grafia e
+capitalização. Não existe prepare_sample.py nem geração de um clip alternativo.
+Os exemplos utilizam movie.Mjpeg e movie-2.Mjpeg. Ambos foram descodificados
+integralmente na validação local: 500 JPEGs válidos cada; os ficheiros têm hashes
+diferentes. A autoria/proveniência do segundo vídeo deve ser descrita pela equipa.
+
+Exemplos nos terminais CORE, na raiz do projeto, usando o Python da VM:
+
+# Server1
+python3 -m src.main --controller --id Server1 \
+  --video video1=videos/movie.Mjpeg --video video2=videos/movie-2.Mjpeg
+
+# Server2, em simultâneo
+python3 -m src.main --controller --id Server2 \
+  --video video1=videos/movie.Mjpeg --video video2=videos/movie-2.Mjpeg
+
+# C1 e C2: multicast de Server1/video1, em cada nó respetivo
+python3 -m src.main 10.0.4.20 --id C1 --stream video1 --watch
+python3 -m src.main 10.0.4.20 --id C2 --stream video1 --watch
+
+# C3: segunda stream de Server1
+python3 -m src.main 10.0.4.20 --id C3 --stream video2 --watch
+
+# C4, C5 e C6: duas streams de Server2, com C5/C6 a partilhar video2
+python3 -m src.main 10.0.3.21 --id C4 --stream video1 --watch
+python3 -m src.main 10.0.3.21 --id C5 --stream video2 --watch
+python3 -m src.main 10.0.3.21 --id C6 --stream video2 --watch
+
+Os comandos são executados em nós diferentes, não todos num único terminal.
+Fechar a janela termina esse cliente. Sem --watch, existe receção sem janela e
+interface de comandos; o mesmo processo pode subscrever mais de uma stream.
+Não iniciar duas instâncias com o mesmo ID no mesmo servidor: o registo é por nó.
+
+17.4. Vizinhos estáveis e tabelas por fluxo
+
+As adjacências disponíveis mantêm ligações TCP full-duplex mesmo sem subscritores.
+Uma ordem fixa dos nomes escolhe um iniciador por aresta e evita sockets duplicados.
+As alternativas também têm ligações de vizinhança. Subscrever ou abandonar uma
+stream não fecha estes sockets. Falhas, saídas/leases e fim do processo podem
+retirar vizinhos efetivamente indisponíveis.
+
+Separadamente, cada stream mantém subscritores, árvore BFS, versão, custo,
+origem e destinos. A tabela local inclui:
+  servidor, stream, custo, origem, pai, filhos, estado e versão.
+
+O estado pode ser ACTIVE, INACTIVE ou UNREACHABLE. Sem subscritores, os filhos
+de dados ficam vazios, o vídeo pausa e a tabela fica INACTIVE; os vizinhos e
+as sondas continuam. A métrica mantém-se número de saltos overlay, com switches
+transparentes. O OSPF continua a suportar a conectividade IP.
+
+As versões são independentes por fluxo. Uma alteração de subscrição de video1
+não altera a versão de video2 se a sua árvore não mudou. Um corte físico comum
+pode legitimamente afetar as árvores de várias streams ou dos dois servidores.
+
+17.5. Protocolo e vídeo
+
+CATALOG acrescenta descoberta de servidor, streams e portas. REGISTER anuncia
+as portas TCP e UDP efetivas. ROUTE_REQUEST/ROUTE_WITHDRAW transportam o nome
+da stream. As respostas incluem todas as tabelas e planos UDP desse servidor.
+MESSAGE e ROUTE_PING/PONG identificam a stream e são encaminhados só nessa árvore.
+
+O vídeo muda de OTT1 para OTT2: acrescenta um token de stream de 16 bytes ao
+prefixo privado. O cabeçalho total passa a 85 bytes, com até 1115 bytes de JPEG
+por datagrama de 1200 bytes e até 90 fragmentos por frame de 99999 bytes.
+Mantém cabeçalho RTP v2/payload privado 96; não passou a RFC 2435/RTSP completo.
+É necessário reiniciar todos os processos antigos por incompatibilidade de formato.
+
+Planos, caches de pacotes, reconstrução e logs distinguem as streams. Uma perda
+numa stream não mistura fragmentos ou sequências com outra. A receção live,
+fila gráfica de tamanho 1, TTL e ausência de retransmissões mantêm-se.
+A janela mostra a stream selecionada; não foi criada uma interface multijanela
+para várias streams do mesmo servidor no mesmo processo.
+
+Os logs são separados por nó e servidor, por exemplo:
+  logs/C1-Server1-video.log
+  logs/C1-Server2-video.log
+  /tmp/pycore.1/R3-Server1-ott.log
+  /tmp/pycore.1/R3-Server2-ott.log
+  /tmp/pycore.1/R3-Server1-video.log
+
+FRAME_LOSS e VIDEO_START incluem o nome da stream. --loss-log continua disponível.
+
+17.6. Comandos atualizados
+
+No servidor:
+  /streams
+  /routes
+  /routes video1
+  /ping video1
+  /ping video2
+  /members
+  /peers
+
+No cliente sem janela:
+  /subscribe video2
+  /unsubscribe video1
+  /routes
+  /peers
+
+No router, a tabela é acessível pelo modo interativo manual ou no estado interno;
+os agentes automáticos são headless. /hello testa vizinhos e não depende da
+ativação das streams. /ping continua a medir RTT apenas para diagnóstico.
+Uma alteração de outra stream não deve produzir STALE num teste pendente.
+
+17.7. Dependências e arranque gráfico
+
+Não é obrigatório usar venv. Instalar uma vez no Linux da VM e reutilizar esse
+Python em todos os namespaces. Em Ubuntu/Debian, os pacotes usados são
+python3-tk, python3-pil e python3-pil.imagetk; requirements.txt mantém Pillow>=10.0.
+
+O cliente CORE precisa do DISPLAY/XAUTHORITY do ambiente gráfico da VM. Nos
+valores observados pelo utilizador:
+  export DISPLAY=:0.0
+  export XAUTHORITY=/home/core/.Xauthority
+  python3 -m tkinter
+
+Usar os valores reais da sessão e confirmar que o teste Tkinter abre uma janela.
+Se necessário, passar --core-session /tmp/pycore.ID com o ID real aos servidores.
+
+17.8. Verificação e trabalho ainda pendente
+
+Resultado da suite local: 56 testes passaram.
+
+Foram acrescentados testes de:
+- Dois controladores simultâneos com dois fluxos por controlador nos mesmos hosts.
+- Quatro fontes com emissão UDP concorrente, sem mistura de payloads entre fontes.
+- Seleção de catálogo, recusa de stream desconhecida e portas/logs dos agentes.
+- Ligações TCP mantidas sem subscritores, sem reconexão por mudança de fluxo.
+- Saída de uma stream sem afetar a outra nem o outro servidor.
+- PING por fluxo, sem invalidar o teste por alterações noutra stream.
+- Corte e recuperação de um enlace, recalculando as árvores de ambas as streams
+  para cada servidor, com relatórios de sondas simulados.
+
+Também foram transmitidos localmente os dois vídeos reais por UDP através de
+um router partilhado em cada overlay, com descodificação JPEG nos destinatários.
+Isto não constitui um ensaio da VM CORE do utilizador.
+
+O smoke test passou em Linux/WSL com namespaces CORE isolados: dois servidores,
+duas streams por servidor e seis clientes iniciais, com vídeo e diagnóstico por
+fluxo. Depois de desligar Server1, C9 ligou-se a Server2 e recebeu vídeo, provando
+que os agentes de Server2 continuam ativos nos routers partilhados.
+Pode repetir-se no host Linux da VM com sudo python3 tests/core_smoke.py.
+Usa rotas IP estáticas e não mede a convergência OSPF nem valida a janela gráfica.
+Não foi executado na VM CORE do utilizador nesta atualização.
+
+Os passos de CORE e os cenários/evidências estão em topology/README.md. Permanecem
+por realizar pela equipa a demonstração final na VM, a recolha de medidas/capturas
+e a revisão do artigo final de até 12 páginas e do pacote de submissão. Não
+inventar resultados para completar estas partes. O requisito de menor overhead
+continua a merecer discussão: dois agentes por router físico são uma escolha de
+isolamento, não uma redução do custo face ao antigo agente de uma só fonte.
+
+FIM DA ATUALIZAÇÃO

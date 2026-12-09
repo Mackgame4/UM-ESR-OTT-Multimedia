@@ -27,26 +27,41 @@ class OverlayNode:
         self._threads = set()
         self._lock = threading.RLock()
         self._routing = None
+        self._routes = {}
+        self.active_stream = "default"
+        self._persistent_neighbours = None
+        self._connecting = set()
         self._seen = OrderedDict()
         self.diagnostics = RouteDiagnostics(self)
         self.media = None
 
-    def configure_routing(self, role, server_id, parent_id, children, epoch=None, controller_id=None):
+    def routing_for(self, stream_id=None):
+        return self._routes.get(stream_id or self.active_stream)
+
+    def configure_routing(self, role, server_id, parent_id, children, epoch=None, controller_id=None,
+                          stream_id="default", neighbour_ids=None, origin=None, cost=None, state=None):
         if role not in ("server", "router", "client"):
             raise ValueError("Papel de encaminhamento inválido")
         with self._lock:
-            if (epoch is not None and self._routing and self._routing.get("epoch") is not None
-                    and controller_id == self._routing.get("controller_id")
-                    and epoch < self._routing["epoch"]):
+            previous = self._routes.get(stream_id)
+            if (epoch is not None and previous and previous.get("epoch") is not None
+                    and controller_id == previous.get("controller_id") and epoch < previous["epoch"]):
                 return
-            self._routing = dict(role=role, server_id=server_id,
-                                 parent_id=parent_id, children=set(children), epoch=epoch,
-                                 controller_id=controller_id)
+            route = dict(role=role, server_id=server_id, stream_id=stream_id,
+                         parent_id=parent_id, children=set(children), epoch=epoch,
+                         controller_id=controller_id, origin=origin, cost=cost, state=state)
+            self._routes[stream_id] = route
+            if self.active_stream not in self._routes:
+                self.active_stream = stream_id
+            self._routing = self._routes[self.active_stream]
+            if neighbour_ids is not None:
+                self._persistent_neighbours = set(neighbour_ids)
+            allowed = self._persistent_neighbours if self._persistent_neighbours is not None else set(children) | {parent_id}
             obsolete = [peer for peer in self._connections if epoch is not None
-                        and peer.node_id is not None and peer.node_id not in set(children) | {parent_id}]
+                        and peer.node_id is not None and peer.node_id not in allowed]
         for peer in obsolete:
             peer.close()
-        self.diagnostics.route_changed(self._routing)
+        self.diagnostics.route_changed(route)
 
     def _remember(self, message_id):
         with self._lock:
@@ -71,7 +86,9 @@ class OverlayNode:
         return count
 
     def _route_received(self, connection, message):
-        routing = self._routing
+        routing = self.routing_for(message.get("stream_id", "default"))
+        if routing is None or routing.get("state") in ("INACTIVE", "UNREACHABLE"):
+            return
         if routing.get("epoch") is not None and (message.get("epoch") != routing["epoch"] or
                 message.get("controller_id") != routing.get("controller_id")):
             return  # Route installation is polled; never mix different trees.
@@ -79,10 +96,10 @@ class OverlayNode:
         if mode == "MULTICAST":
             if (connection.node_id != routing["parent_id"] or
                     message["node_id"] != routing["server_id"]):
-                raise ValueError("Multicast deve chegar do servidor através do pai")
+                return
         elif mode == "UPSTREAM":
             if connection.node_id not in routing["children"]:
-                raise ValueError("Mensagem upstream deve chegar de um filho")
+                return
         else:
             raise ValueError("MESSAGE sem direção de encaminhamento")
         if not self._remember(message["message_id"]):
@@ -152,10 +169,15 @@ class OverlayNode:
     def ensure_neighbour(self, node_id, host, port):
         """The bootstrap worker is the sole initiator of configured links."""
         with self._lock:
-            if any(p.node_id == node_id or p.address == (host, port)
-                   for p in self._connections):
+            if (node_id in self._connecting or any(p.node_id == node_id or p.address == (host, port)
+                                                   for p in self._connections)):
                 return
-        self.connect(host, port)
+            self._connecting.add(node_id)
+        try:
+            self.connect(host, port)
+        finally:
+            with self._lock:
+                self._connecting.discard(node_id)
 
     def _register(self, sock, address):
         connection = TCPConnection(sock, address)
@@ -201,13 +223,16 @@ class OverlayNode:
         with self._lock:
             return [(peer.node_id, peer.address) for peer in self._connections]
 
-    def broadcast(self, text="HELLO", message_type="HELLO"):
-        routing = self._routing
+    def broadcast(self, text="HELLO", message_type="HELLO", stream_id=None):
+        routing = self.routing_for(stream_id)
         if message_type == "MESSAGE" and routing is not None:
             if routing["role"] == "router":
                 raise ValueError("Routers apenas reencaminham mensagens")
+            if routing.get("state") in ("INACTIVE", "UNREACHABLE"):
+                return 0
             message = dict(node_id=self.node_id, text=text, message_id=uuid.uuid4().hex,
-                           ttl=64, delivery="MULTICAST" if routing["role"] == "server" else "UPSTREAM")
+                           stream_id=routing.get("stream_id", "default"), ttl=64,
+                           delivery="MULTICAST" if routing["role"] == "server" else "UPSTREAM")
             if routing.get("epoch") is not None:
                 message["epoch"] = routing["epoch"]
                 if routing.get("controller_id") is not None:

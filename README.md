@@ -1,284 +1,303 @@
-﻿# esr-ott
+﻿# esr-ott — vídeo multicast no CORE
 
-Projeto ESR TP2: rede overlay multicast para distribuição multimédia no CORE.
-O plano de controlo e a demonstração de mensagens usam TCP. O vídeo MJPEG usa
-UDP e a mesma árvore multicast. O cliente gráfico requer Pillow e Tkinter;
-o servidor, os routers e o cliente sem janela usam a biblioteca standard.
-A monitorização na VM Linux requer `ping` (iputils).
+Projeto ESR TP2: servidores de vídeo que também são bootstrappers/controladores,
+rotas dinâmicas por stream e multicast aplicacional UDP. O controlo usa TCP.
 
-## Estratégia 2 — servidor como bootstrapper e controlador
+## Estado atual
 
-O **servidor de streaming é também o bootstrapper do seu overlay**. Não existe
-um bootstrapper independente num router: sem o servidor não existe a fonte do
-stream. Server1 ou Server2 pode assumir este papel através de `--controller`.
-Cada execução gere o seu próprio overlay; não existe eleição, replicação de
-estado ou transferência automática de clientes entre servidores.
+- Server1 e Server2 podem executar simultaneamente nos mesmos routers físicos.
+- Cada servidor pode publicar várias streams, com `--video NOME=FICHEIRO` repetido.
+- O cliente escolhe o servidor pelo IP e a stream com `--stream NOME`.
+- As subscrições, versões, tabelas, diagnóstico e reconstrução são independentes
+  por `(servidor, stream)`.
+- As ligações TCP aos vizinhos persistem mesmo sem clientes a receber vídeo.
+  A árvore de dados de cada stream é ativada apenas pelos pedidos dos clientes.
+- Uma única fonte/leitor por stream; uma cópia por ramo e replicação nos filhos.
+- Frames perdidos são descartados e registados em ficheiro, sem retransmissão.
 
-O XML `topology/topology.xml` fornece apenas os nomes, endereços, interfaces e
-ligações candidatas iniciais. O estado atual das ligações é descoberto através
-de sondas periódicas; cortar uma ligação não exige editar ou reler o XML.
-Ligações completamente novas, ausentes do XML, ainda exigem atualizar o inventário.
+A implementação usa a biblioteca standard no servidor, routers e clientes sem
+janela. A janela requer Pillow e Tkinter. A VM precisa de `ping` e `vcmd`.
 
-### Funcionamento
+## Preparar a VM
 
-1. O servidor inicia automaticamente um agente de controlo em cada router da
-   sessão CORE. Estes agentes registam-se e recebem os vizinhos físicos a testar.
-2. Servidor, routers e clientes testam os seus vizinhos com `ping`, preso à
-   interface local (`-I`) e limitado a um salto IP (`-t 1`). Um percurso alternativo
-   do OSPF não faz uma ligação direta cortada parecer operacional.
-3. Os relatórios seguem para o servidor em renovações REGISTER. Uma ligação só
-   está disponível se ambos os extremos a reportarem operacional e tiverem registo
-   válido. Relatórios ausentes não são interpretados como ligações disponíveis.
-4. Ao iniciar, o cliente regista-se e envia explicitamente ROUTE_REQUEST para
-   a stream `default`. `/unsubscribe` retira o pedido e `/subscribe` volta a ativá-lo.
-5. O servidor calcula uma árvore de caminhos mínimos com BFS sobre o grafo vivo.
-   A métrica é **número de saltos overlay**, custo unitário por ligação candidata
-   entre dispositivos. Switches são transparentes e clientes não servem de trânsito.
-6. Apenas os caminhos de clientes subscritos e alcançáveis integram a árvore de
-   dados. O servidor distribui a cada nó o pai, os filhos e a versão da árvore.
-7. Ao detetar um corte, uma recuperação ou uma lease expirada, recalcula as rotas.
-   Os nós recolhem as atualizações nas renovações, fecham ligações obsoletas e
-   estabelecem as novas. Os empates são resolvidos pela ordem dos nomes dos nós.
-
-Os relatórios são recolhidos aproximadamente a cada **2 segundos**, acrescidos
-do tempo das sondas/ligações. As leases expiram após **15 segundos** sem renovação.
-Uma falha de ligação pode ser detetada por qualquer dos extremos; para a recuperar,
-ambos precisam de voltar a confirmar disponibilidade.
-
-### Agentes de controlo e distribuição multicast
-
-Para descobrir alternativas sem depender exclusivamente do OSPF, os routers
-candidatos precisam de um agente Python de controlo. A otimização anterior de
-executar Python apenas em R3 foi substituída por esta separação:
-
-- **CONTROL ONLY**: agente registado e a testar ligações, sem ramo de dados ativo.
-- **OVERLAY ROUTER**: agente também a encaminhar dados para clientes subscritos.
-- **OFFLINE**: não existe registo válido; não é utilizado em novos caminhos.
-
-O processo de cada router é reutilizado; não é iniciado um processo por cliente
-ou por pedido. Não existe tráfego de dados nos ramos sem subscritores, embora
-continuem as sondas e as mensagens de controlo.
-
-O servidor envia uma cópia por ramo partilhado. Um router replica essa cópia
-apenas nas bifurcações. Mensagens de C1 sobem apenas até ao servidor e não são
-reenviadas para C2. A origem é preservada; os routers não originam texto.
-
-Cada MESSAGE tem ID, TTL e versão da árvore. Duplicados recentes são descartados.
-Durante a convergência, mensagens de versões diferentes são descartadas para não
-misturar árvores. Pode haver perda temporária; não existe instalação atómica,
-buffering nem garantia de entrega durante uma mudança de rota.
-
-## Executar na VM CORE
-
-Abrir `topology/topology.xml`, iniciar a emulação e esperar pela conectividade IP.
-O encaminhamento IP do CORE continua necessário para as mensagens de controlo
-chegarem ao servidor. Os agentes descobrem a topologia disponível; não configuram
-rotas IP nem substituem o OSPF.
-
-Na raiz do projeto, no terminal de Server1:
+Instalar uma vez no Linux que executa o CORE. Os nós partilham o filesystem e
+podem usar o mesmo Python; uma venv é opcional. Em Ubuntu/Debian:
 
 ```sh
-python3 -m src.main --controller --id Server1
+sudo apt update
+sudo apt install python3-tk python3-pil python3-pil.imagetk
 ```
 
-Manualmente, nos terminais dos clientes:
+Ou instalar Pillow no ambiente Python escolhido com
+`python3 -m pip install -r requirements.txt`, respeitando as regras desse ambiente.
+Não é necessário repetir a instalação em cada terminal CORE.
 
-```sh
-# C1
-python3 -m src.main 10.0.4.20 --id C1
-# C2
-python3 -m src.main 10.0.4.20 --id C2
-```
-
-O servidor lança os agentes; não são necessários comandos manuais nos routers.
-Bootstrap usa TCP **5001**, ligações de dados/controlo entre vizinhos usam TCP
-**5000**. O projeto deve estar acessível no filesystem partilhado dos nós.
-
-A sessão CORE é detetada automaticamente. Se existirem várias sessões, indicar
-o diretório correto: `--core-session /tmp/pycore.12345`. `--topology CAMINHO`
-permite escolher outro inventário XML. Os logs dos agentes ficam nesse diretório,
-por exemplo `R3-ott.log`. Reiniciar a sessão após atualizar versões antigas para
-remover os processos anteriores.
-
-Também é possível usar Server2 como servidor/bootstrapper:
-
-```sh
-# Server2
-python3 -m src.main --controller --id Server2
-# Cliente que pretende essa fonte
-python3 -m src.main 10.0.3.21 --id C1
-```
-
-Testar servidores separadamente: a execução simultânea de dois overlays nos
-mesmos routers/portas não é suportada nesta fase.
-
-## Comandos
-
-- `/members`: no servidor, lista clientes e distingue CONTROL ONLY, OVERLAY ROUTER
-  e OFFLINE. Deixamos de chamar UNDERLAY ONLY aos routers com agente de controlo.
-- `/routes`: no servidor, mostra cliente, stream, caminho, saltos, estado ACTIVE
-  ou UNREACHABLE e versão. Sem pedidos, a árvore de dados fica vazia.
-- `/subscribe` e `/unsubscribe`: pedir ou deixar de receber a stream `default`.
-- `/peers`: vizinhos TCP diretamente ligados; não representa todos os destinatários.
-- `/hello`: testar apenas vizinhos diretos.
-- `/ping`: no servidor, testar os percursos multicast e o retorno de cada cliente.
-- Texto em servidor: multicast para os clientes subscritos e alcançáveis.
-- Texto em cliente: enviar apenas para o servidor pelo caminho instalado.
-- `/quit` ou Ctrl+C: enviar LEAVE e terminar. Falhas abruptas usam a lease.
-
-O modo anterior de testes manuais continua disponível com `--peer HOST:PORT`,
-sem controlo dinâmico nem reencaminhamento automático:
-
-```sh
-python -m src.main --id A
-python -m src.main --id B --port 5002 --peer 127.0.0.1:5000
-```
-
-## Etapa 3 — teste dos percursos overlay
-
-Com os clientes subscritos e as rotas estabilizadas, executar `/ping` no terminal
-do servidor. O comando envia ROUTE_PING pela árvore multicast instalada, usando
-as mesmas ligações TCP e os mesmos filhos que o encaminhamento de dados.
-
-Cada router acrescenta o seu identificador à lista `path`, regista o percurso
-no log e replica o teste para os seus filhos. Cada ramo acumula uma lista própria.
-O cliente devolve ROUTE_PONG ao pai; os routers reencaminham-no para o servidor
-e acumulam `return_path`, permitindo verificar também o percurso inverso.
-
-Exemplo de resultado (os caminhos e tempos dependem da execução):
+Os dois ficheiros de teste são:
 
 ```text
-C1: OK | Server1 -> R10 -> R7 -> R4 -> R3 -> C1 | RTT: 18.00 ms | teste=... | v3
-C2: OK | Server1 -> R10 -> R7 -> R4 -> R3 -> C2 | RTT: 20.00 ms | teste=... | v3
+videos/movie.Mjpeg
+videos/movie-2.Mjpeg
 ```
 
-O servidor espera até **3 segundos** pelas respostas e apresenta uma linha por
-cliente subscrito. O RTT é medido apenas no servidor com relógio monotónico;
-é diagnóstico e não altera a métrica de escolha de rotas.
+Usar estes nomes exatos, incluindo maiúsculas/minúsculas no Linux. São ficheiros
+MJPEG do formato do livro: cinco bytes ASCII com o tamanho, seguidos de um JPEG.
+O segundo vídeo foi disponibilizado pelo utilizador. Não existe script de geração.
 
-- `OK`: o percurso observado corresponde ao caminho escolhido pelo controlador.
-- `TIMEOUT`: não chegou resposta desse cliente dentro do prazo.
-- `UNREACHABLE`: o controlador já não tinha caminho para esse cliente.
-- `STALE`: a árvore mudou durante o teste; repetir após convergência.
-- `PATH_MISMATCH`: chegou uma resposta, mas o percurso difere do caminho esperado.
-- `CANCELLED`: o nó terminou enquanto o teste estava pendente.
+Abrir `topology/topology.xml` no CORE, iniciar a sessão e esperar pela convergência
+IP. Confirmar em C1 que `ping -c 3 10.0.4.20` e `ping -c 3 10.0.3.21` funcionam.
+Executar os comandos seguintes na raiz do projeto, no terminal do nó indicado.
 
-As mensagens incluem ID de teste, TTL, versão e identificador do controlador.
-Duplicados e respostas tardias não contam como novas respostas. Uma mensagem
-de outra versão não é encaminhada pela árvore atual. Os logs ROUTE_PING e
-ROUTE_PONG ficam nos logs dos agentes, por exemplo `R3-ott.log` na sessão CORE.
+## Dois servidores, duas streams por servidor
 
-Este teste percorre o overlay de extremo a extremo; não usa as sondas ICMP de
-monitorização e não fica limitado ao vizinho direto como `/hello`.
-
-## Limites e testes
-
-A stream `default` suporta vídeo MJPEG quando o servidor arranca com `--video`,
-além da demonstração MESSAGE. A rede CORE é considerada de confiança, sem autenticação
-dos IDs/relatórios. Uma partição sem caminho disponível aparece como UNREACHABLE;
-o controlador não consegue criar conectividade que a rede física não oferece.
+Em **Server1**:
 
 ```sh
-python -m unittest discover -s tests
+python3 -m src.main --controller --id Server1 \
+  --video video1=videos/movie.Mjpeg \
+  --video video2=videos/movie-2.Mjpeg
 ```
 
-Os testes incluem cortes, recuperação, partições, expiração de routers, ativação
-por pedido, entrega multicast/upstream e ROUTE_PING/PONG com percursos de ida e
-volta, timeouts e mudanças de versão através de sockets TCP reais. As sondas
-são simuladas nestes testes. Para validar cortes físicos e sondas reais na VM,
-consultar [o guia CORE](topology/README.md).
-
-## Etapa 4 — vídeo multicast UDP ao vivo
-
-A implementação adapta `VideoStream.py`, `RtpPacket.py`, `Servidor.py` e
-`ClienteGUI.py` do material Python fornecido. Mantém o formato do ficheiro:
-cinco bytes ASCII com o comprimento, seguidos do JPEG. Substitui a transmissão
-unicast fixa do exemplo por encaminhamento nos ramos da árvore overlay.
-
-Existe **uma única leitura e um único relógio de emissão** no servidor. Cada
-fragmento é enviado uma vez por ramo; na bifurcação R3 replica para C1 e C2.
-Se o caminho calculado tiver routers antes de R3, esses routers também encaminham
-a mesma cópia pelo ramo partilhado. Não é criada uma fonte por cliente.
-
-### Arranque na VM
-
-O vídeo de teste foi colocado em `videos/movie.Mjpeg` a partir do material
-fornecido. Garantir que também está presente na VM. Na VM, instalar o suporte Tk da
-distribuição (`python3-tk` em Ubuntu/Debian) e criar um ambiente Python:
+Em **Server2**, simultaneamente:
 
 ```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
+python3 -m src.main --controller --id Server2 \
+  --video video1=videos/movie.Mjpeg \
+  --video video2=videos/movie-2.Mjpeg
+```
 
-# in C1 terminal run if thinker DISPLAY is not set:
+Existem quatro fluxos lógicos distintos: Server1/video1, Server1/video2,
+Server2/video1 e Server2/video2. Cada servidor disponibiliza os dois vídeos.
+Cada fonte mantém o seu relógio e sequência, partilhados pelos seus subscritores.
+
+### Escolher vídeo no cliente
+
+Em **C1**, para Server1/video1:
+
+```sh
+python3 -m src.main 10.0.4.20 --id C1 --stream video1 --watch
+```
+
+Em **C2**, para a mesma emissão e demonstrar multicast:
+
+```sh
+python3 -m src.main 10.0.4.20 --id C2 --stream video1 --watch
+```
+
+Em **C3**, para Server1/video2:
+
+```sh
+python3 -m src.main 10.0.4.20 --id C3 --stream video2 --watch
+```
+
+Para demonstrar também as duas streams de Server2, nos respetivos nós:
+
+```sh
+# C4: Server2/video1
+python3 -m src.main 10.0.3.21 --id C4 --stream video1 --watch
+# C5: Server2/video2
+python3 -m src.main 10.0.3.21 --id C5 --stream video2 --watch
+# C6: mesma emissão que C5, demonstrando a bifurcação multicast
+python3 -m src.main 10.0.3.21 --id C6 --stream video2 --watch
+```
+
+Sem `--stream`, é escolhida a primeira stream do catálogo. O formato antigo
+`--video videos/movie.Mjpeg` continua a criar uma stream chamada `default`.
+Omitir `--watch` permite testar sem janela e mantém os comandos no terminal.
+Fechar uma janela termina esse cliente e envia LEAVE.
+
+### DISPLAY nos clientes CORE
+
+Num terminal normal do ambiente gráfico da VM, consultar:
+
+```sh
+echo "$DISPLAY"
+echo "${XAUTHORITY:-$HOME/.Xauthority}"
+```
+
+Exportar esses valores nos terminais C1/C2/etc. antes de executar `--watch`.
+Exemplo com os valores observados na VM do projeto:
+
+```sh
 export DISPLAY=:0.0
 export XAUTHORITY=/home/core/.Xauthority
+python3 -m tkinter
 ```
 
-Reiniciar a sessão CORE para carregar a versão atual em todos os agentes. Na
-raiz do projeto, em Server1:
+O teste Tkinter deve abrir uma janela. Fechá-la e iniciar o cliente. Se a sessão
+usar outros valores, copiá-los do terminal gráfico; não assumir sempre `:0.0`.
+Os servidores e routers não precisam de display.
+
+## Isolamento dos servidores e portas
+
+| Canal | Server1 | Server2 |
+|---|---:|---:|
+| Bootstrap TCP, no IP de cada servidor | 5001 | 5001 |
+| Vizinhos TCP, por nó | 5000 | 5010 |
+| Vídeo UDP, por nó | 6000 | 6010 |
+
+As portas são calculadas pela ordem dos nomes dos servidores no inventário,
+com incremento de 10. O cliente consulta CATALOG antes de abrir os sockets e
+recebe automaticamente as portas e os nomes das streams. Basta indicar o IP
+inicial e a stream; não é necessário saber previamente a porta dos routers.
+
+O servidor inicia um agente por `(router, servidor)`, que trata todas as streams
+desse servidor. R3 pode, por exemplo, ter um agente em 5000/6000 para Server1 e
+outro em 5010/6010 para Server2. São processos isolados, sem sobrescrita de tabelas
+ou colisão de portas. Não existe um processo adicional por stream ou por cliente.
+Esta escolha aumenta o número de processos face a um agente multi-controlador,
+mas simplifica o isolamento e o ciclo de vida de cada overlay.
+
+`--port` e `--udp-port` permitem substituir as portas locais. Se forem usadas
+substituições manuais nos servidores, escolher canais distintos nos routers.
+Os clientes anunciam as suas portas efetivas no registo. É possível abrir dois
+clientes de servidores diferentes no mesmo nó físico, pois os canais diferem;
+para receber várias streams do mesmo servidor no mesmo nó, usar as subscrições
+do mesmo processo sem janela. Não executar duas instâncias com o mesmo ID no
+mesmo servidor: o registo identifica um nó, não uma janela.
+
+## Sessão CORE e agentes
+
+O projeto precisa de estar acessível no filesystem partilhado dos nós. O servidor
+usa `vcmd` para iniciar a aplicação nos routers existentes; não cria routers físicos.
+Se a deteção automática for ambígua, indicar a sessão ativa em ambos os servidores:
 
 ```sh
-.venv/bin/python -m src.main --controller --id Server1 --video videos/movie.Mjpeg
+python3 -m src.main --controller --id Server1 --core-session /tmp/pycore.1 \
+  --video video1=videos/movie.Mjpeg --video video2=videos/movie-2.Mjpeg
 ```
 
-Nos terminais CORE dos clientes (com acesso ao display gráfico da VM):
+Substituir `.1` pelo ID real. Consultar `ls -d /tmp/pycore.*` e os comandos ativos
+com `ps -eo args | grep '[v]noded'`. A emulação tem de estar em execução.
+Após atualizar o código, reiniciar a sessão para remover agentes antigos.
 
-```sh
-# C1
-.venv/bin/python -m src.main 10.0.4.20 --id C1 --watch
-# C2
-.venv/bin/python -m src.main 10.0.4.20 --id C2 --watch
-```
-
-Cada cliente abre uma janela e apresenta os frames completos mais recentes.
-Fechar a janela termina o cliente e envia LEAVE. Sem `--watch`, o cliente recebe
-e contabiliza vídeo sem janela e mantém os comandos no terminal. Os routers não
-precisam de Pillow, display ou ficheiro de vídeo.
-
-O vídeo usa **UDP 6000** por omissão (`--udp-port` permite alterar a porta local).
-Os nós anunciam a porta pelo canal TCP; o servidor fornece os destinos UDP de
-cada ramo. As portas TCP 5000/5001 mantêm as suas funções. O formato transmite
-a stream `default`; não há uma segunda sessão RTSP paralela ao controlo existente.
-
-Por omissão, a fonte envia a **20 FPS** e repete o vídeo, mantendo os números de
-frame crescentes. `--fps 25` altera o ritmo e `--no-loop` termina a emissão no
-fim do ficheiro. Sem ramos ativos, a fonte pausa a leitura e não envia dados;
-um cliente que entra durante a emissão acompanha o ponto atual da mesma fonte.
-
-### Perdas sem bloquear a reprodução
-
-- Datagramas até **1200 bytes**, com fragmentação na aplicação e sequências
-  RTP de 16 bits. O prefixo privado transporta sessão, controlador, versão da
-  rota, número de frame de 64 bits, índice/total de fragmentos e TTL.
-- O cabeçalho segue a base RTP v2 do exemplo, com payload type dinâmico 96.
-  A fragmentação é privada: não é o formato RTP/JPEG RFC 2435 e não é diretamente
-  compatível com o leitor original ou leitores RTP genéricos.
-- Routers validam e encaminham fragmentos sem descodificar ou reconstruir JPEGs.
-  Apenas os clientes fazem a reconstrução, limitada a um frame em curso.
-- Assim que chega um frame mais recente, o anterior incompleto é descartado.
-  Não há NACK, retransmissão nem espera por frames em falta.
-- Um prazo de 100 ms limpa fragmentos incompletos mesmo se não chegarem novos
-  pacotes; não atrasa a apresentação de um frame completo mais recente.
-- A janela usa uma fila de tamanho 1 e descodifica em memória na thread gráfica,
-  sem ficheiros JPEG temporários nem acumulação de frames antigos.
-- As perdas são registadas apenas em ficheiro: `logs/C1-video.log`,
-  `logs/C2-video.log`, etc. `--loss-log CAMINHO` escolhe outro destino.
-
-Exemplo de perda de fragmentos e de frames totalmente ausentes:
+Os logs dos agentes são separados por fonte, por exemplo:
 
 ```text
-FRAME_LOSS reason=newer_frame frames=14..14 fragments=5/6
-FRAME_LOSS reason=sequence_gap frames=18..20 fragments=0/0
+/tmp/pycore.1/R3-Server1-ott.log
+/tmp/pycore.1/R3-Server2-ott.log
+/tmp/pycore.1/R3-Server1-video.log
+/tmp/pycore.1/R3-Server2-video.log
 ```
 
-Um intervalo perdido por completo é identificado quando chega a sequência
-seguinte; não é possível contar frames que nunca foram observados enquanto
-a ligação permanece totalmente interrompida. O primeiro frame de um cliente
-que acaba de entrar define a sua referência, sem contar o passado como perda.
+Terminar Server1 fecha os agentes que esse servidor iniciou; não deve terminar
+os processos de Server2. Cada servidor é bootstrapper da sua rede; não existe
+eleição, replicação entre controladores ou transferência automática de conteúdo.
 
-Mudanças de árvore descartam pacotes da versão anterior. Após convergência, a
-reprodução retoma nos frames atuais, sem recuperar o vídeo perdido. Uma perda
-pode deixar temporariamente a última imagem visível, mas não bloqueia a receção
-nem atrasa os frames seguintes. `/ping` continua disponível no servidor para
-verificar os percursos de controlo instalados.
+## Vizinhos e rotas dinâmicas
+
+O XML é o inventário inicial de candidatos e interfaces. Cada nó sonda vizinhos
+com `ping -I INTERFACE -t 1`, impedindo que um caminho IP alternativo esconda
+uma adjacência cortada. Uma ligação é utilizável se ambos os extremos a reportarem
+operacional e tiverem registo válido. As renovações ocorrem a cada cerca de 2 s,
+mais tempo de sondas/ligações; a lease é de 15 s.
+
+As adjacências disponíveis dão origem a ligações TCP persistentes, incluindo
+alternativas. Uma ordem fixa dos nomes escolhe um iniciador por ligação full-duplex.
+Essas ligações mantêm-se quando os clientes fazem unsubscribe. Só um corte,
+expiração/saída de nó ou encerramento do processo retira vizinhos disponíveis.
+
+Separadamente, cada stream tem uma árvore BFS por pedido do cliente. A métrica
+é número de saltos overlay, com custo 1 entre dispositivos e switches transparentes.
+Os clientes não servem de trânsito. A tabela de cada nó inclui servidor, stream,
+custo, origem, pai/filhos de dados, estado e versão. Sem subscritores, fica INACTIVE
+e não transporta vídeo; os vizinhos e a monitorização permanecem ativos.
+
+As versões são independentes por stream. Subscrever video2 não deve invalidar
+o teste ou a emissão de video1. Um corte num ramo usado por ambas pode alterar
+ambas. O OSPF continua necessário para a conectividade IP do plano de controlo;
+o controlador não configura rotas IP. Ligações totalmente novas que não constem
+do XML ainda exigem atualizar o inventário.
+
+## Comandos na aplicação
+
+```text
+/streams                 Ver catálogo
+/routes                  Servidor: rotas de todas as streams; nó: tabela local
+/routes video2           Servidor: caminhos apenas de video2
+/ping video1             Servidor: testar os clientes de video1
+/ping video2             Servidor: testar os clientes de video2
+/subscribe video2        Cliente sem janela: acrescentar subscrição
+/unsubscribe video1      Cliente sem janela: retirar apenas essa stream
+/members                 Servidor: agentes CONTROL ONLY, OVERLAY ROUTER ou OFFLINE
+/peers                   Vizinhos TCP persistentes, incluindo ramos sem dados
+/hello                   HELLO para vizinhos diretos
+/quit                    LEAVE e encerramento
+```
+
+Sem argumento, `/ping` usa a stream selecionada e `/subscribe`/`/unsubscribe`
+usam a seleção inicial do cliente. Os comandos são introduzidos dentro da aplicação,
+não na shell. No modo gráfico, fechar a janela termina o cliente; a janela não
+inclui um painel de comandos de terminal.
+
+Texto no servidor desce pela stream selecionada; texto no cliente sobe apenas
+para esse servidor, sem eco nem envio aos outros clientes. `/hello` continua
+independente das subscrições e testa todos os vizinhos diretos.
+
+## Diagnóstico e vídeo live
+
+`/ping STREAM` envia ROUTE_PING pela árvore dessa stream, acumula `path` em cada
+router e recebe ROUTE_PONG pelo percurso inverso com `return_path`. O resultado
+inclui RTT medido no servidor, ID e versão. O timeout é de 3 s. Estados: OK,
+TIMEOUT, UNREACHABLE, STALE, PATH_MISMATCH e CANCELLED. O RTT não altera a métrica BFS.
+Os logs identificam o teste; o resultado identifica também a stream.
+
+O vídeo adapta o exemplo docente VideoStream/RtpPacket/Servidor/ClienteGUI:
+- Uma leitura/relógio por stream; 20 FPS e repetição por omissão (`--fps`, `--no-loop`).
+- Sem filhos ativos, a fonte pausa; novos clientes acompanham a emissão atual.
+- Cabeçalho RTP v2 com payload privado 96 e marca OTT2, não RFC 2435/RTSP completo.
+- Metadados incluem controlador, sessão, stream, versão, frame, fragmentos e TTL.
+- Datagramas até 1200 bytes: cabeçalhos 85 bytes e até 1115 bytes de JPEG.
+- Frame de até 99999 bytes, até 90 fragmentos, ID de frame de 64 bits e sequência
+  RTP de 16 bits. Cada stream tem reconstrução e estado de perdas separados.
+- Um novo frame substitui imediatamente o anterior incompleto; prazo de limpeza
+  de 100 ms. Não há NACK, retransmissão ou recuperação do trecho perdido.
+- A janela usa uma fila de tamanho 1 e descodifica em memória na thread principal.
+
+As perdas só são escritas em ficheiro. Exemplos de caminhos dos clientes:
+`logs/C1-Server1-video.log` e `logs/C1-Server2-video.log`, alteráveis com `--loss-log`.
+As entradas incluem a stream:
+
+```text
+VIDEO_START stream=video1 frame=1 bytes=6014
+FRAME_LOSS stream=video2 reason=newer_frame frames=14..14 fragments=5/6
+FRAME_LOSS stream=video1 reason=sequence_gap frames=18..20 fragments=0/0
+```
+
+Gaps totalmente invisíveis são conhecidos quando chega uma sequência posterior.
+O primeiro frame ao entrar numa emissão define a referência, sem contar o passado
+como perda. Descartes por mudança de rota, receção e apresentação são distinguíveis
+nos logs; não confundir o contador agregado com perda pura da rede.
+
+## Testes e entrega
+
+```sh
+python3 -m unittest discover -s tests -v
+# No host Linux da VM, fora dos terminais CORE:
+sudo python3 tests/core_smoke.py
+```
+
+A suite local inclui dois servidores, duas fontes de vídeo por servidor em
+simultâneo nos mesmos hosts locais, isolamento de streams, sockets de vizinhos
+mantidos sem subscritores, saída de uma stream sem afetar outra e diagnóstico
+independente por fluxo. Os testes de cortes usam sondas simuladas e sockets reais.
+Resultado da execução local: 56 testes passaram.
+
+O smoke test cria namespaces CORE isolados, arranca os dois servidores e seis
+clientes iniciais, usa os dois vídeos e verifica receção UDP e PING por stream.
+Depois de desligar Server1, liga C9 a Server2 e verifica que continua a transmitir.
+Este teste passou num ambiente Linux/WSL isolado com namespaces CORE. Usa rotas
+IP estáticas e não mede a convergência OSPF. Requer os dois ficheiros de vídeo.
+O procedimento para cortes reais, evidências e cenários está em `topology/README.md`.
+
+A validação final na VM, a recolha de capturas/medições e o relatório de até 12
+páginas continuam a precisar de execução/revisão pela equipa. Não tratar os
+resultados locais como medições do CORE. A rede é considerada de confiança,
+sem autenticação ou cifragem, sem FEC, adaptação de bitrate ou instalação atómica
+entre nós; pode haver perdas durante a convergência.
+
+O modo manual sem controlo dinâmico:
+
+```sh
+python3 -m src.main --id A
+python3 -m src.main --id B --port 5002 --peer 127.0.0.1:5000
+```

@@ -11,10 +11,11 @@ from src.streaming.video import VideoStream
 
 
 class VideoSource:
-    def __init__(self, transport, filename, fps=20, loop=True):
+    def __init__(self, transport, filename, fps=20, loop=True, stream_id="default"):
         if not math.isfinite(fps) or not 0 < fps <= 120:
             raise ValueError("FPS inválido")
         self.transport = transport
+        self.stream_id = stream_id
         self.reader = VideoStream(filename)
         self.interval = 1 / fps
         self.loop = loop
@@ -32,7 +33,7 @@ class VideoSource:
         deadline = time.monotonic()
         try:
             while not self._stop.is_set():
-                plan = self.transport.snapshot()
+                plan = self.transport.snapshot(self.stream_id)
                 if not plan or not plan["children"]:
                     self._stop.wait(0.05)
                     deadline = time.monotonic()
@@ -48,7 +49,7 @@ class VideoSource:
                     break
                 self.frame += 1
                 datagrams = packetize(jpeg, plan["controller_id"], self.session, plan["epoch"],
-                                      self.frame, self.sequence, int(time.monotonic() * 90000))
+                                      self.frame, self.sequence, int(time.monotonic() * 90000), self.stream_id)
                 self.sequence = (self.sequence + len(datagrams)) & 65535
                 self.transport.publish(datagrams, plan)
                 deadline += self.interval

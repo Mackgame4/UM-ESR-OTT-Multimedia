@@ -27,3 +27,4 @@ ENV/
 videos/*
 !videos/README.md
 !videos/movie.Mjpeg
+!videos/movie-2.Mjpeg

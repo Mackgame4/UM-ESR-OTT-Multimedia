@@ -21,7 +21,7 @@ class RouteDiagnostics:
     def route_changed(self, routing):
         with self._lock:
             for test in self._pending.values():
-                if version(routing) != test["version"]:
+                if routing.get("stream_id", "default") == test["stream"] and version(routing) != test["version"]:
                     test["stale"] = True
                     test["done"].set()
 
@@ -43,23 +43,25 @@ class RouteDiagnostics:
         test_id = uuid.uuid4().hex
         started = time.monotonic()
         test = dict(version=version(routing), started=started, deadline=started + timeout,
+                    stream=routing.get("stream_id", "default"),
                     expected=expected, results={}, done=threading.Event(), stale=False, cancelled=False)
         with self._lock:
             self._pending[test_id] = test
         try:
-            current = self.node._routing
+            current = self.node.routing_for(test["stream"])
             if current is None or version(current) != test["version"]:
                 test["stale"] = True
             elif expected:
                 packet = dict(type="ROUTE_PING", node_id=self.node.node_id, text="",
                               test_id=test_id, ttl=64, path=[self.node.node_id],
+                              stream_id=test["stream"],
                               epoch=routing["epoch"], controller_id=routing["controller_id"])
                 LOGGER.info("[%s] ROUTE_PING %s v%s: %s", self.node.node_id, test_id,
                             routing["epoch"], self.node.node_id)
                 self.node._forward(packet, routing["children"])
                 test["done"].wait(max(0, test["deadline"] - time.monotonic()))
             with self._lock:
-                current = self.node._routing
+                current = self.node.routing_for(test["stream"])
                 stale = test["stale"] or current is None or version(current) != test["version"]
                 rows = []
                 for name, expected_path in sorted(paths.items()):
@@ -67,7 +69,7 @@ class RouteDiagnostics:
                     status = ("CANCELLED" if test["cancelled"] else "STALE" if stale else
                               "UNREACHABLE" if not expected_path else result.get("status", "TIMEOUT"))
                     path = result.get("path", [])
-                    rows.append(dict(client=name, status=status, test_id=test_id,
+                    rows.append(dict(client=name, stream=test["stream"], status=status, test_id=test_id,
                                      epoch=routing["epoch"], expected_path=expected_path, path=path,
                                      return_path=result.get("return_path", []),
                                      hops=len(path) - 1 if path else None, rtt_ms=result.get("rtt_ms")))
@@ -77,7 +79,7 @@ class RouteDiagnostics:
                 self._pending.pop(test_id, None)
 
     def receive(self, connection, message):
-        routing = self.node._routing
+        routing = self.node.routing_for(message.get("stream_id", "default"))
         if routing is None or version(message) != version(routing) or message["ttl"] <= 0:
             return
         if message["type"] == "ROUTE_PING":
@@ -98,6 +100,7 @@ class RouteDiagnostics:
                     message["epoch"], " -> ".join(path))
         if routing["role"] == "client":
             reply = dict(type="ROUTE_PONG", node_id=self.node.node_id, text="",
+                         stream_id=message.get("stream_id", "default"),
                          test_id=message["test_id"], epoch=message["epoch"],
                          controller_id=message["controller_id"], ttl=64, path=path,
                          return_path=[self.node.node_id])
@@ -125,6 +128,7 @@ class RouteDiagnostics:
                 client = message["node_id"]
                 now = time.monotonic()
                 if (test is None or client not in test["expected"] or version(message) != test["version"]
+                        or message.get("stream_id", "default") != test["stream"]
                         or now > test["deadline"]):
                     return
                 if client not in test["results"]:

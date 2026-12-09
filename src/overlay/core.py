@@ -41,7 +41,7 @@ class CoreLauncher:
                 raise ValueError("Canal CORE inexistente: " + str(channel))
             if name in self._logs:
                 self._logs.pop(name).close()
-            log = open(self.session / (name + "-ott.log"), "ab", buffering=0)
+            log = open(self.session / (name + "-" + self.server_id + "-ott.log"), "ab", buffering=0)
             self._logs[name] = log
             entry = self.nodes[name]
             root = str(Path(__file__).resolve().parents[2])
@@ -49,8 +49,8 @@ class CoreLauncher:
                        "-c", "import os,sys; os.chdir(sys.argv.pop(1)); "
                        "sys.path.insert(0, os.getcwd()); from src.main import main; "
                        "raise SystemExit(main())", root, self.bootstrapper, "--id", name,
-                       "--port", str(entry["port"]), "--headless",
-                       "--loss-log", str(self.session / (name + "-video.log"))]
+                       "--port", str(entry["port"]), "--udp-port", str(self.nodes[self.server_id].get("udp_port", 6000)),
+                       "--headless", "--loss-log", str(self.session / (name + "-" + self.server_id + "-video.log"))]
             self.processes[name] = subprocess.Popen(
                 command, cwd=Path(__file__).resolve().parents[2],
                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
