@@ -24,7 +24,7 @@ def port_number(value):
     try:
         port = int(value)
     except ValueError as exc:
-        raise argparse.ArgumentTypeError("A porta deve ser um numero") from exc
+        raise argparse.ArgumentTypeError("A porta deve ser um número") from exc
     if not 1 <= port <= 65535:
         raise argparse.ArgumentTypeError("A porta deve estar entre 1 e 65535")
     return port
@@ -45,9 +45,9 @@ def frame_rate(value):
     try:
         fps = float(value)
     except ValueError as exc:
-        raise argparse.ArgumentTypeError("FPS invalido") from exc
+        raise argparse.ArgumentTypeError("FPS inválido") from exc
     if not math.isfinite(fps) or not 0 < fps <= 120:
-        raise argparse.ArgumentTypeError("FPS deve ser maior que 0 e ate 120")
+        raise argparse.ArgumentTypeError("FPS deve estar entre 0 e 120")
     return fps
 
 
@@ -110,10 +110,10 @@ def _interactive(node, controller, client, stopped):
                 if controller and controller.routes:
                     _show_ping(node, controller.routes, argument or node.active_stream)
                 else:
-                    print("/ping disponivel apenas no servidor/bootstrapper.", flush=True)
+                    print("/ping disponível apenas no servidor/bootstrapper.", flush=True)
             elif verb in ("/subscribe", "/unsubscribe"):
                 if client is None:
-                    raise ValueError("Disponivel apenas nos clientes")
+                    raise ValueError("Disponível apenas nos clientes")
                 client.subscribe(verb == "/subscribe", argument)
                 print("Pedido de stream atualizado.", flush=True)
             elif verb == "/members":
@@ -121,7 +121,7 @@ def _interactive(node, controller, client, stopped):
                     for name, status in controller.member_statuses():
                         print("{} ({})".format(name, status), flush=True)
                 else:
-                    print("Disponivel apenas no controlador.", flush=True)
+                    print("Disponível apenas no controlador.", flush=True)
             elif verb == "/peers":
                 peers = node.peers()
                 for name, (host, port) in peers:
@@ -160,9 +160,9 @@ def run(argv=None):
     parser.add_argument("--peer", type=peer_address, action="append", default=[], metavar="HOST:PORT")
     args = parser.parse_args(argv)
     if not args.id.strip():
-        parser.error("O identificador do no nao pode estar vazio")
+        parser.error("O identificador do nó não pode estar vazio")
     if args.controller and args.bootstrapper:
-        parser.error("O controlador nao recebe um bootstrapper")
+        parser.error("O controlador não recebe um bootstrapper")
     if args.bootstrapper and args.peer:
         parser.error("Use bootstrapper ou --peer")
     if args.core_session and not args.controller:
@@ -180,7 +180,7 @@ def run(argv=None):
         config, catalog = None, video_catalog(args.video)
         if args.controller or args.bootstrapper:
             if shutil.which("ping") is None:
-                raise ValueError("O controlo dinamico requer ping (iputils) na VM Linux")
+                raise ValueError("O controlo dinâmico requer ping (iputils) na VM Linux")
         if args.controller:
             config = load_topology(args.topology, args.id)
             tcp, udp = channel_ports(config, args.id)
@@ -220,7 +220,7 @@ def run(argv=None):
             client = BootstrapClient(node, args.bootstrapper, stream_id=selected)
             client.start()
             if args.watch and node._routing["role"] != "client":
-                raise ValueError("--watch so e suportado nos clientes")
+                raise ValueError("--watch só é suportado nos clientes")
         for source in sources:
             source.start()
         for host, port in args.peer:

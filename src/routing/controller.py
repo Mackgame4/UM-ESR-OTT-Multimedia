@@ -1,4 +1,7 @@
-"""Live neighbours and independent demand-driven multicast trees per stream."""
+"""Strategy 2: server-owned live graph and demand-driven multicast tree.
+
+Each stream has an independent tree over the same server-owned live graph.
+"""
 
 from collections import deque
 import logging

@@ -18,7 +18,7 @@ def decode_message(data):
     try:
         message = json.loads(data.decode("utf-8"))
     except (UnicodeError, ValueError) as exc:
-        raise ValueError("Mensagem JSON/UTF-8 invalida") from exc
+        raise ValueError("Mensagem JSON/UTF-8 inválida") from exc
     validate_message(message)
     return message
 
@@ -33,9 +33,9 @@ def _port(value):
 
 def _version(data):
     if "epoch" in data and (type(data["epoch"]) is not int or data["epoch"] < 0):
-        raise ValueError("Versao de rota invalida")
+        raise ValueError("Versão de rota inválida")
     if "controller_id" in data and not _name(data["controller_id"]):
-        raise ValueError("Identificador de controlador invalido")
+        raise ValueError("Identificador de controlador inválido")
     if "stream_id" in data and (not _name(data["stream_id"]) or len(data["stream_id"]) > 64):
         raise ValueError("Identificador de stream invalido")
 
@@ -47,7 +47,7 @@ def _route(route):
             route["role"] not in ("server", "router", "client") or not _name(route["server_id"]) or
             (route["parent_id"] is not None and not _name(route["parent_id"])) or
             not isinstance(route["children"], list) or not all(_name(x) for x in route["children"])):
-        raise ValueError("Configuracao de encaminhamento invalida")
+        raise ValueError("Configuração de encaminhamento inválida")
     _version(route)
     if "neighbour_ids" in route and (not isinstance(route["neighbour_ids"], list) or
                                      not all(_name(x) for x in route["neighbour_ids"])):
@@ -63,11 +63,11 @@ def _route(route):
 def _media(plan):
     if (not isinstance(plan, dict) or type(plan.get("epoch")) is not int or plan["epoch"] < 0 or
             not _name(plan.get("controller_id")) or not isinstance(plan.get("children"), list) or "parent" not in plan):
-        raise ValueError("Plano UDP invalido")
+        raise ValueError("Plano UDP inválido")
     _version(plan)
     for endpoint in plan["children"] + ([plan["parent"]] if plan["parent"] is not None else []):
         if not isinstance(endpoint, dict) or not _name(endpoint.get("host")) or not _port(endpoint.get("port")):
-            raise ValueError("Destino UDP invalido")
+            raise ValueError("Destino UDP inválido")
 
 
 def validate_message(message):
@@ -93,7 +93,7 @@ def validate_message(message):
     if "delivery" in message:
         if (message["type"] != "MESSAGE" or message["delivery"] not in ("MULTICAST", "UPSTREAM") or
                 not _name(message.get("message_id")) or type(message.get("ttl")) is not int or not 0 <= message["ttl"] <= 64):
-            raise ValueError("Metadados de encaminhamento invalidos")
+            raise ValueError("Metadados de encaminhamento inválidos")
     if message["type"] in ("ROUTE_PING", "ROUTE_PONG"):
         if (not _name(message.get("test_id")) or type(message.get("ttl")) is not int or
                 not 0 <= message["ttl"] <= 64 or type(message.get("epoch")) is not int or
@@ -103,7 +103,7 @@ def validate_message(message):
             path = message.get(field)
             if (not isinstance(path, list) or not 1 <= len(path) <= 65 or not all(_name(x) for x in path) or
                     len(set(path)) != len(path)):
-                raise ValueError("Percurso de teste invalido")
+                raise ValueError("Percurso de teste inválido")
     if message["type"] == "NEIGHBOURS":
         for key, validator in (("routing", _route), ("media", _media)):
             if key in message:
@@ -118,8 +118,8 @@ def validate_message(message):
             targets = message["probe_targets"]
             if not isinstance(targets, list) or any(not isinstance(t, dict) or
                     not all(_name(t.get(k)) for k in ("id", "interface", "host")) for t in targets):
-                raise ValueError("Alvos de monitorizacao invalidos")
+                raise ValueError("Alvos de monitorização inválidos")
         peers = message.get("neighbours")
         if not isinstance(peers, list) or any(not isinstance(p, dict) or not _name(p.get("node_id")) or
                 not _name(p.get("host")) or not _port(p.get("port")) for p in peers):
-            raise ValueError("Vizinho invalido")
+            raise ValueError("Vizinho inválido")

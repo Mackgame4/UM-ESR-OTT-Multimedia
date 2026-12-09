@@ -1011,3 +1011,17 @@ continua a merecer discussão: dois agentes por router físico são uma escolha 
 isolamento, não uma redução do custo face ao antigo agente de uma só fonte.
 
 FIM DA ATUALIZAÇÃO
+
+
+18. Correção de âmbito da documentação e ambiente de testes
+
+O CORE do projeto executa numa VM VirtualBox. Não realizar mais testes em WSL;
+os ensaios locais anteriores não substituem a validação nessa VM.
+A estratégia mantém-se: "Strategy 2: server-owned live graph and demand-driven
+multicast tree". A extensão multistream aplica árvores independentes ao mesmo
+grafo vivo mantido pelo servidor; não substitui esta decisão.
+Foram restauradas as explicações anteriores dos READMEs, com alterações pontuais
+para catálogo, portas, logs e exemplos de duas streams. Foram repostas mensagens
+anteriores que tinham sofrido alterações de redação sem necessidade funcional.
+A separação de agentes por servidor evita colisões de portas, mas aumenta o
+número de processos nos routers; deve ser descrita como uma escolha de isolamento.
