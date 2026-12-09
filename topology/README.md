@@ -12,8 +12,8 @@
    python3 -m src.main --controller --id Server1
    ```
 
-5. O servidor inicia agentes de controlo nos routers. `/members` deve mostrar
-   os routers registados como CONTROL ONLY enquanto não há pedidos de clientes.
+5. O modo por omissão é `--redundancy=minimal`: sem clientes, não inicia relays.
+   Com `--redundancy=full`, inicia todos os routers, como na implementação anterior.
 6. Em C1 e C2, respetivamente:
 
    ```sh
@@ -24,6 +24,7 @@
 7. Cada cliente regista-se e pede a stream `default`. Em Server1, `/routes` deve
    mostrar os caminhos ACTIVE, o número de saltos e a versão. O caminho depende
    dos relatórios recebidos e pode mudar durante o arranque dos agentes.
+   Em minimal, C1/C2 ativam apenas R3: `Server1 -> R3 -> C1/C2`.
 8. Escrever texto em Server1: C1 e C2 recebem a mensagem com origem Server1.
    Escrever texto em C1: apenas Server1 recebe, sem entrega a C2.
 
@@ -33,6 +34,12 @@ agente ficam nessa sessão, por exemplo `R3-Server1-ott.log`. O lançamento usa 
 [vcmd do CORE](https://coreemu.github.io/core/devguide.html).
 
 ## Cortar uma ligação e recuperar
+
+Os passos seguintes de mudança da rota overlay aplicam-se ao modo **full**.
+Em **minimal**, cortar uma ligação física com alternativa pode apenas mudar o
+caminho IP através do OSPF: o vídeo deve recuperar e `/routes` pode continuar
+`Server1 -> R3 -> C1`, porque Server1-R3 é uma ligação virtual multissalto.
+Não esperar que os routers físicos apareçam em `/ping` neste modo.
 
 1. Consultar `/routes` e escolher uma ligação router-router usada no caminho
    de C1 que tenha alternativa na rede. Não cortar a única ligação de C1 a S1,
@@ -47,7 +54,7 @@ agente ficam nessa sessão, por exemplo `R3-Server1-ott.log`. O lançamento usa 
 6. Restaurar a ligação. Quando ambos os extremos confirmarem disponibilidade,
    o controlador volta a considerar esse caminho e escolhe o menor número de saltos.
 
-A sonda usa `ping -I INTERFACE -t 1`, portanto a recuperação do OSPF por outro
+A sonda em full usa `ping -I INTERFACE -t 1`, portanto a recuperação do OSPF por outro
 percurso não mascara a falha da adjacência direta. As mensagens para o bootstrapper
 continuam a precisar de conectividade IP; uma partição pode impedir os relatórios
 até a rede subjacente recuperar. Durante a convergência pode haver perda de dados.
@@ -117,6 +124,19 @@ Para testar recuperação, cortar um ramo com alternativa, esperar pela mudança
 de `/routes` e verificar que o vídeo retoma sem reproduzir o intervalo perdido.
 Os relatórios de perdas não aparecem repetidamente no terminal, apenas no log.
 Fechar a janela termina o cliente e remove a sua subscrição.
+
+Para comparar os modos, usar os comandos `--redundancy=minimal` e
+`--redundancy=full` do [README principal](../README.md#escolher-a-redundância).
+Reiniciar os processos entre ensaios. Em minimal, confirmar que não existem agentes
+em R4/R10 e que `/members` os identifica como UNDERLAY ONLY. Os relays de outros
+locais só arrancam ao registar clientes desses locais. Um relay já iniciado mantém-se
+disponível depois da saída dos clientes, até o servidor terminar.
+
+Para testar uma alternativa overlay, ativar clientes em dois locais e tornar uma
+ligação virtual servidor-relay indisponível mantendo a conectividade via outro relay.
+Uma simples falha física pode ser mascarada legitimamente pelo encaminhamento IP.
+Se R3 ficar completamente isolado, C1/C2 ficam UNREACHABLE: não há segundo relay
+de acesso para esse local. Realizar estes ensaios no CORE da VM VirtualBox.
 
 ## Dois servidores e várias streams
 

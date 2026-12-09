@@ -132,7 +132,8 @@ class BootstrapController:
             active = self.routes.active()
             used = self.routes.used_nodes()
             return [(self.node_id, "CONTROLLER / STREAM SERVER")] + [
-                (name, ("OVERLAY ROUTER" if name in used else "CONTROL ONLY") if entry.get("router")
+                (name, "UNDERLAY ONLY" if not entry.get("overlay", True) else
+                 ("OVERLAY ROUTER" if name in used else "CONTROL ONLY") if entry.get("router")
                  and name in active else "OVERLAY CLIENT" if name in active else "OFFLINE")
                 for name, entry in sorted(self.config["nodes"].items())
                 if name != self.node_id and (entry.get("router") or name in active)]
@@ -162,6 +163,7 @@ class BootstrapController:
         if message["type"] == "CATALOG" and entry is not None:
             connection.send("CATALOG", self.node_id, "", server_id=self.node_id,
                             catalog=list(self.routes.streams) if self.routes else ["default"],
+                            udp_host=entry["host"] if self.config.get("redundancy") == "minimal" else "0.0.0.0",
                             tcp_port=getattr(self.node, "port", entry["port"]),
                             udp_port=getattr(getattr(self.node, "media", None), "port", self.config.get("udp_port", 6000)))
             return
@@ -219,7 +221,8 @@ class BootstrapController:
         while not self._stop.is_set():
             if self.activate:
                 for name, entry in self.config["nodes"].items():
-                    if entry.get("router"):
+                    if (entry.get("router") and entry.get("overlay", True) and
+                            (self.config.get("redundancy", "full") == "full" or name in self._requested_routers)):
                         try:
                             self.activate(name)
                         except (OSError, ValueError) as exc:
@@ -240,6 +243,16 @@ class BootstrapController:
     def _handle_live(self, connection, message):
         name, kind = message["node_id"], message["type"]
         if kind == "REGISTER":
+            if not self.config["nodes"][name].get("overlay", True):
+                raise ValueError("No apenas underlay: " + name)
+            # Start only the client's access relay. Maintenance reuses/restarts
+            # these selected processes, including when a client later leaves.
+            if not self.config["nodes"][name].get("router"):
+                for relay in self.config["nodes"][name].get("activate", []):
+                    with self._lock:
+                        self._requested_routers.add(relay)
+                    if self.activate:
+                        self.activate(relay)
             first = name not in self.routes.active()
             self.routes.register(name, message.get("links", {}), udp_port=message.get("udp_port"),
                                  tcp_port=message.get("tcp_port"))

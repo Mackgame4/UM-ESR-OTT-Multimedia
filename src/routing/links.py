@@ -1,4 +1,4 @@
-"""One-hop interface-bound probes: an alternate OSPF path cannot hide a cut."""
+"""Probe virtual neighbours over routed IP; also support direct-link inventories."""
 
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
@@ -6,8 +6,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 def probe(target):
     try:
+        binding = ["-I", target["interface"], "-t", "1"] if target.get("interface") else []
         result = subprocess.run(
-            ["ping", "-n", "-I", target["interface"], "-t", "1", "-c", "1", "-W", "1", target["host"]],
+            ["ping", "-n", *binding, "-c", "1", "-W", "1", target["host"]],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
         return result.returncode == 0
     except subprocess.TimeoutExpired:

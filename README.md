@@ -21,11 +21,12 @@ Ligações completamente novas, ausentes do XML, ainda exigem atualizar o invent
 
 ### Funcionamento
 
-1. O servidor inicia automaticamente um agente de controlo em cada router da
-   sessão CORE. Estes agentes registam-se e recebem os vizinhos físicos a testar.
-2. Servidor, routers e clientes testam os seus vizinhos com `ping`, preso à
-   interface local (`-I`) e limitado a um salto IP (`-t 1`). Um percurso alternativo
-   do OSPF não faz uma ligação direta cortada parecer operacional.
+1. Por omissão (`--redundancy=minimal`), o servidor inicia apenas o relay de
+   acesso necessário quando um cliente se regista. C1 e C2 partilham R3.
+   Com `--redundancy=full`, inicia agentes em todos os routers, como anteriormente.
+2. Em modo minimal, os nós testam a alcançabilidade IP dos seus vizinhos overlay
+   com `ping`, sem prender uma interface nem limitar a um salto físico.
+   Em full, as sondas continuam presas à interface (`-I`) e a um salto IP (`-t 1`).
 3. Os relatórios seguem para o servidor em renovações REGISTER. Uma ligação só
    está disponível se ambos os extremos a reportarem operacional e tiverem registo
    válido. Relatórios ausentes não são interpretados como ligações disponíveis.
@@ -48,13 +49,17 @@ ambos precisam de voltar a confirmar disponibilidade.
 
 ### Agentes de controlo e distribuição multicast
 
-Para descobrir alternativas sem depender exclusivamente do OSPF, os routers
-candidatos precisam de um agente Python de controlo. A otimização anterior de
-executar Python apenas em R3 foi substituída por esta separação:
+Em minimal, os routers de trânsito encaminham apenas IP, sem aplicação Python.
+Os relays são escolhidos automaticamente a partir dos locais de acesso dos clientes
+no XML. Existem ligações virtuais servidor-relay e um anel entre os relays candidatos,
+além das ligações relay-cliente; o anel só usa locais já ativados por clientes.
+Em full, todos os routers participam para observar as adjacências físicas.
+Os estados distinguem controlo, dados e trânsito IP:
 
 - **CONTROL ONLY**: agente registado e a testar ligações, sem ramo de dados ativo.
 - **OVERLAY ROUTER**: agente também a encaminhar dados para clientes subscritos.
 - **OFFLINE**: não existe registo válido; não é utilizado em novos caminhos.
+- **UNDERLAY ONLY**: router de trânsito excluído do overlay minimal, sem agente.
 
 O processo de cada router é reutilizado por todas as streams do seu servidor;
 não é iniciado um processo por cliente ou por pedido. Com dois servidores, existem
@@ -116,10 +121,51 @@ Os dois servidores podem executar simultaneamente. Server1 usa TCP 5000/UDP
 6000 e Server2 TCP 5010/UDP 6010; ambos usam bootstrap TCP 5001 no seu próprio IP.
 O cliente consulta o catálogo e descobre as portas antes de abrir os sockets.
 
+### Escolher a redundância
+
+No terminal de Server1, escolher um dos modos antes de iniciar os clientes:
+
+```sh
+# Minimal é o modo por omissão: C1 e C2 precisam apenas de R3.
+python3 -m src.main --controller --id Server1 --redundancy=minimal \
+  --video video1=videos/movie.Mjpeg --video video2=videos/movie-2.Mjpeg
+
+# Full preserva o overlay anterior, com agentes em todos os routers.
+python3 -m src.main --controller --id Server1 --redundancy=full \
+  --video video1=videos/movie.Mjpeg --video video2=videos/movie-2.Mjpeg
+```
+
+Os clientes usam os mesmos comandos em ambos os modos:
+
+```sh
+# No terminal de C1
+python3 -m src.main 10.0.4.20 --id C1 --stream video1 --watch
+# No terminal de C2
+python3 -m src.main 10.0.4.20 --id C2 --stream video1 --watch
+```
+
+Server2 aceita a mesma opção, usando `--id Server2`; os clientes contactam
+`10.0.3.21`. O modo é escolhido no servidor e não exige flags nos clientes.
+Reiniciar os processos/sessão CORE antes de trocar de modo, para remover agentes
+da execução anterior. Os relays já ativados mantêm-se até terminar o servidor,
+mesmo depois de o último cliente sair, preservando as ligações aos vizinhos.
+
+Em minimal, `/routes video1` para C1 deve mostrar `Server1 -> R3 -> C1`: são
+**dois saltos overlay**, independentemente do número de routers IP atravessados.
+O tráfego comum de C1/C2 passa uma vez por Server1-R3, sendo replicado em R3.
+
+Um corte físico pode apenas mudar o percurso IP através do OSPF, mantendo a
+mesma ligação e rota overlay. O controlador recalcula quando uma ligação virtual
+fica indisponível. Pode usar outro relay já ativo pelo anel; não inicia locais
+extra apenas como reserva. Se o único relay de acesso falhar, esse local fica
+UNREACHABLE até recuperar. Full mantém o recálculo sobre as ligações físicas.
+Em minimal, o UDP é ligado ao endereço anunciado do nó para manter a origem
+estável entre interfaces; nos relays, prefere-se o endereço da LAN dos clientes.
+
 ## Comandos
 
-- `/members`: no servidor, lista clientes e distingue CONTROL ONLY, OVERLAY ROUTER
-  e OFFLINE. Deixamos de chamar UNDERLAY ONLY aos routers com agente de controlo.
+- `/members`: no servidor, lista clientes e distingue CONTROL ONLY, OVERLAY ROUTER,
+  OFFLINE e UNDERLAY ONLY. Routers com agente não são classificados UNDERLAY ONLY.
 - `/routes`: no servidor, mostra cliente, stream, caminho, saltos, estado ACTIVE
   ou UNREACHABLE e versão. Sem pedidos, a árvore de dados fica vazia.
 - `/streams`: consultar as streams publicadas.

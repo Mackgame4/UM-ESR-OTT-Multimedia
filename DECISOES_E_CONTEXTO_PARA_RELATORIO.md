@@ -1025,3 +1025,55 @@ para catálogo, portas, logs e exemplos de duas streams. Foram repostas mensagen
 anteriores que tinham sofrido alterações de redação sem necessidade funcional.
 A separação de agentes por servidor evita colisões de portas, mas aumenta o
 número de processos nos routers; deve ser descrita como uma escolha de isolamento.
+
+
+19. Overlay reduzido por omissão e modo de redundância completa
+
+Esta decisão atualiza a seleção dos nós e a monitorização descritas anteriormente.
+Mantém-se "Strategy 2: server-owned live graph and demand-driven multicast tree",
+com BFS e a métrica de número de saltos overlay, por servidor e por stream.
+
+--redundancy=minimal é o modo por omissão no servidor. O XML continua a fornecer
+o inventário físico, mas o overlay usa apenas o servidor, clientes e relays de
+acesso aos locais dos clientes. Não é necessário definir um ficheiro JSON.
+Um relay só é iniciado ao registar um cliente do seu local. C1 e C2 ativam R3;
+R4, R10 e outros routers de trânsito não executam a aplicação nesse overlay.
+O servidor envia uma cópia por ramo e R3 replica para C1/C2. Assim, Server1-R3-C1
+tem dois saltos overlay, mesmo que existam vários routers físicos no percurso IP.
+
+As ligações candidatas são servidor-relays, um anel entre os relays selecionados
+e as ligações aos clientes dos respetivos locais. O anel oferece alternativas
+entre locais já ativos; não provoca o arranque de relays sem clientes. Os relays
+já iniciados mantêm-se depois de os clientes saírem, até terminar o servidor,
+preservando as ligações TCP independentemente das subscrições de vídeo.
+
+As sondas minimal verificam alcançabilidade IP, sem -I nem TTL limitado a 1.
+O OSPF continua responsável pelo percurso físico de cada ligação virtual. Um
+corte físico com alternativa pode alterar apenas a rota IP, sem mudar os saltos
+overlay nem a versão da árvore. O controlador recalcula quando uma ligação
+virtual fica indisponível. Relatórios de ambos os extremos e leases continuam
+obrigatórios. Se não existir alternativa entre nós ativos, o destino é UNREACHABLE.
+Falhar o único relay de acesso de um local não é resolvido por outro relay.
+
+O UDP minimal é ligado ao IP anunciado de cada nó para evitar que o kernel
+escolha uma origem diferente em cada interface. Nos relays escolhe-se a LAN de
+acesso dos clientes, evitando usar como identidade uma interface de backbone.
+/members identifica routers excluídos como UNDERLAY ONLY; os que têm agente
+continuam CONTROL ONLY ou OVERLAY ROUTER conforme participem numa árvore ativa.
+
+--redundancy=full preserva a implementação anterior: agentes em todos os routers,
+grafo de adjacências físicas e sondas ping -I INTERFACE -t 1. O recálculo reage às
+falhas dessas adjacências, mesmo quando o OSPF tem um percurso alternativo.
+A opção aplica-se ao servidor; os clientes descobrem a configuração pelo bootstrap.
+Cada servidor pode escolher o seu modo. As portas por servidor e o isolamento
+das streams mantêm-se. É necessário terminar os processos da execução anterior
+antes de mudar de modo, para não conservar agentes antigos.
+
+Comandos de comparação e exemplos de clientes estão no README.md. Os ensaios
+CORE de vídeo, cortes e recuperação devem ser realizados na VM VirtualBox.
+Não foram executados novos ensaios WSL/CORE para validar esta alteração.
+Na máquina Windows passaram os 61 testes da suite, incluindo seleção minimal,
+arranque full, sondas virtuais, alternativa overlay e isolamento multistream.
+Passou também a verificação adicional da CLI para ligar o UDP ao endereço
+anunciado no modo minimal e conservar 0.0.0.0 em full. O inventário e as ligações
+físicas produzidos por full foram comparados com a versão anterior e são iguais.

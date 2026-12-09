@@ -143,6 +143,8 @@ def run(argv=None):
     parser = argparse.ArgumentParser(description="OTT: multicast UDP e controlo TCP por servidor/stream")
     parser.add_argument("bootstrapper", nargs="?", type=bootstrap_address, help="HOST[:PORT], bootstrap 5001")
     parser.add_argument("--controller", action="store_true", help="Servidor/bootstrapper")
+    parser.add_argument("--redundancy", choices=("minimal", "full"), default="minimal",
+                        help="Controlador: relays de acesso por pedido (minimal) ou todos os routers (full)")
     parser.add_argument("--topology", default="topology/topology.xml")
     parser.add_argument("--bootstrap-port", type=port_number, default=BOOTSTRAP_PORT)
     parser.add_argument("--core-session", help="Diretorio /tmp/pycore.ID")
@@ -182,7 +184,7 @@ def run(argv=None):
             if shutil.which("ping") is None:
                 raise ValueError("O controlo dinâmico requer ping (iputils) na VM Linux")
         if args.controller:
-            config = load_topology(args.topology, args.id)
+            config = load_topology(args.topology, args.id, redundancy=args.redundancy)
             tcp, udp = channel_ports(config, args.id)
             tcp, udp = args.port or tcp, args.udp_port or udp
             for entry in config["nodes"].values():
@@ -204,7 +206,16 @@ def run(argv=None):
         node.start()
         if args.controller or args.bootstrapper:
             loss_log = args.loss_log or "logs/{}-{}-video.log".format(args.id, node.overlay_server)
-            node.media = VideoTransport(node, args.host, udp, loss_log=loss_log)
+            # Routed virtual neighbours identify UDP senders by their advertised
+            # address. Bind it explicitly rather than letting each IP route
+            # choose a different source interface on a multi-homed relay.
+            media_host = args.host
+            if args.host == DEFAULT_HOST:
+                if args.controller and config.get("redundancy") == "minimal":
+                    media_host = config["nodes"][args.id]["host"]
+                elif args.bootstrapper:
+                    media_host = description.get("udp_host", args.host)
+            node.media = VideoTransport(node, media_host, udp, loss_log=loss_log)
             node.media.start()
         if args.watch:
             from src.streaming.player import VideoPlayer

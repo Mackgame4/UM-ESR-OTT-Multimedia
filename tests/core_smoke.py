@@ -6,6 +6,7 @@ Never attaches to or modifies an existing CORE session.
 """
 
 import collections
+import argparse
 import ipaddress
 import os
 from pathlib import Path
@@ -34,6 +35,9 @@ def wait_for(predicate, timeout=15):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--redundancy", choices=("minimal", "full"), default="minimal")
+    args = parser.parse_args()
     if sys.platform != "linux" or os.geteuid() != 0:
         raise SystemExit("Run as root on a Linux CORE host")
     for tool in ("ip", "vnoded", "vcmd"):
@@ -139,15 +143,19 @@ def main():
             raise RuntimeError("Copy videos/movie-2.Mjpeg before the two-server streaming test")
         video_args = ["--video", "video1=" + str(movie), "--video", "video2=" + str(second_movie)]
         server, server_log = app("Server1", "--id", "Server1", "--controller",
-                                 "--core-session", str(session), *video_args)
+                                 "--core-session", str(session), "--redundancy", args.redundancy, *video_args)
         wait_for(lambda: "Bootstrapper TCP" in contents(server_log))
-        wait_for(lambda: (session / "R3-Server1-ott.log").exists())
         client, client_log = app("C1", "10.0.4.20", "--id", "C1")
+        wait_for(lambda: (session / "R3-Server1-ott.log").exists())
         wait_for(lambda: "RX HELLO de R3" in contents(client_log))
         second, second_log = app("C2", "10.0.4.20", "--id", "C2")
         wait_for(lambda: "RX HELLO de R3" in contents(second_log))
         for router in ("R9", "R7", "R4"):
-            wait_for(lambda router=router: (session / (router + "-Server1-ott.log")).exists())
+            path = session / (router + "-Server1-ott.log")
+            if args.redundancy == "full":
+                wait_for(path.exists)
+            else:
+                assert not path.exists(), "Minimal mode started an unused relay: " + router
 
         def deliver(process, recipients, text, source):
             deadline = time.monotonic() + 25
@@ -170,7 +178,7 @@ def main():
             wait_for(lambda name=name: video_started(name, "video1"))
         third, third_log = app("C3", "10.0.4.20", "--id", "C3", "--stream", "video2")
         server2, server2_log = app("Server2", "--id", "Server2", "--controller",
-                                   "--core-session", str(session), *video_args)
+                                   "--core-session", str(session), "--redundancy", args.redundancy, *video_args)
         wait_for(lambda: "Bootstrapper TCP" in contents(server2_log))
         extras = [(third, third_log)]
         for name, stream in (("C4", "video1"), ("C5", "video2"), ("C6", "video2")):

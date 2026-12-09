@@ -30,6 +30,8 @@ class CoreLauncher:
                 self.session = candidates[0]
             if not self.nodes[name].get("router"):
                 raise ValueError("Só é permitido iniciar overlay nos routers")
+            if not self.nodes[name].get("overlay", True):
+                raise ValueError("Router apenas underlay: " + name)
             process = self.processes.get(name)
             if process is not None and process.poll() is None:
                 return

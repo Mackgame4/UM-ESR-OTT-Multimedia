@@ -44,7 +44,8 @@ class LiveRoutes:
         return stream_id, self._trees[stream_id]
 
     def targets(self, name):
-        return [dict(id=link["id"], interface=local["interface"], host=remote["host"])
+        return [dict(id=link["id"], host=remote["host"],
+                     **({} if link.get("virtual") else {"interface": local["interface"]}))
                 for link in self.config["links"]
                 for local, remote in ((link["a"], link["b"]), (link["b"], link["a"]))
                 if local["node"] == name]
@@ -52,6 +53,8 @@ class LiveRoutes:
     def register(self, name, reports, udp_port=None, tcp_port=None):
         if name not in self.config["nodes"]:
             raise ValueError("No desconhecido")
+        if not self.config["nodes"][name].get("overlay", True):
+            raise ValueError("No apenas underlay: " + name)
         allowed = {target["id"] for target in self.targets(name)}
         if not isinstance(reports, dict) or any(key not in allowed or type(value) is not bool
                                                 for key, value in reports.items()):

@@ -1,4 +1,4 @@
-"""Read initial CORE contacts and candidate adjacencies; live reports determine routes."""
+"""Select access relays from CORE inventory and build sparse virtual links."""
 
 from collections import deque
 from pathlib import Path
@@ -7,7 +7,9 @@ import xml.etree.ElementTree as ET
 from src.config import DEFAULT_PORT
 
 
-def load_topology(path, server_id="Server1", port=DEFAULT_PORT):
+def load_topology(path, server_id="Server1", port=DEFAULT_PORT, redundancy="minimal"):
+    if redundancy not in ("minimal", "full"):
+        raise ValueError("Redundancy deve ser minimal ou full")
     try:
         root = ET.parse(Path(path)).getroot()
     except ET.ParseError as exc:
@@ -72,13 +74,43 @@ def load_topology(path, server_id="Server1", port=DEFAULT_PORT):
         }
     if server_id not in nodes:
         raise ValueError("Servidor sem endereço IPv4")
-    links = []
-    for endpoints in segments.values():
-        for index, a in enumerate(endpoints):
-            for b in endpoints[index + 1:]:
-                if a["node"] not in nodes or b["node"] not in nodes:
-                    continue
-                if not any(nodes[p["node"]]["router"] or p["node"] == server_id for p in (a, b)):
-                    continue
-                links.append(dict(id=str(len(links)), a=a, b=b))
-    return {"nodes": nodes, "links": links}
+    if redundancy == "full":
+        links = []
+        for endpoints in segments.values():
+            for index, a in enumerate(endpoints):
+                for b in endpoints[index + 1:]:
+                    if a["node"] not in nodes or b["node"] not in nodes:
+                        continue
+                    if not any(nodes[p["node"]]["router"] or p["node"] == server_id for p in (a, b)):
+                        continue
+                    links.append(dict(id=str(len(links)), a=a, b=b))
+        return {"nodes": nodes, "links": links, "redundancy": redundancy}
+    # One relay per client access site, shared by that site's clients. Physical
+    # transit routers remain in the inventory for /members, but never run agents.
+    clients = [name for name, entry in nodes.items() if not entry["router"] and not entry["server"]]
+    relays = sorted({relay for name in clients for relay in nodes[name]["activate"]})
+    # Prefer the relay's client-facing LAN address, which stays reachable when
+    # a backbone interface fails and IP routing finds a different physical path.
+    for relay in relays:
+        site_clients = {name for name in clients if relay in nodes[name]["activate"]}
+        endpoint = next((endpoint for endpoints in segments.values()
+                         if any(peer["node"] in site_clients for peer in endpoints)
+                         for endpoint in endpoints if endpoint["node"] == relay), None)
+        if endpoint:
+            nodes[relay]["host"] = endpoint["host"]
+    for name, entry in nodes.items():
+        entry["overlay"] = name == server_id or name in clients or name in relays
+        if not entry["overlay"]:
+            entry["neighbours"] = []
+    pairs = {(server_id, relay) for relay in relays}
+    # A ring offers alternate overlay paths between already active sites without
+    # a full mesh. An unused site is not started merely to populate this ring.
+    if len(relays) > 1:
+        pairs.update(zip(relays, relays[1:] + relays[:1]))
+    pairs.update((nodes[name]["neighbours"][0], name) for name in clients)
+    unique = sorted({tuple(sorted(pair)) for pair in pairs if pair[0] != pair[1]})
+    links = [dict(id=str(index), virtual=True,
+                  a=dict(node=a, host=nodes[a]["host"]),
+                  b=dict(node=b, host=nodes[b]["host"]))
+             for index, (a, b) in enumerate(unique)]
+    return {"nodes": nodes, "links": links, "redundancy": redundancy}

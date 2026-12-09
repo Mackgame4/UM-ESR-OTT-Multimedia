@@ -117,7 +117,8 @@ def validate_message(message):
         if "probe_targets" in message:
             targets = message["probe_targets"]
             if not isinstance(targets, list) or any(not isinstance(t, dict) or
-                    not all(_name(t.get(k)) for k in ("id", "interface", "host")) for t in targets):
+                    not all(_name(t.get(k)) for k in ("id", "host")) or
+                    ("interface" in t and not _name(t["interface"])) for t in targets):
                 raise ValueError("Alvos de monitorização inválidos")
         peers = message.get("neighbours")
         if not isinstance(peers, list) or any(not isinstance(p, dict) or not _name(p.get("node_id")) or

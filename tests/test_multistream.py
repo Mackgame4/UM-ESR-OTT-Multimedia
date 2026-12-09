@@ -66,9 +66,9 @@ class CatalogTests(unittest.TestCase):
                 for launcher in launchers:
                     launcher.stop()
 
-    def test_link_cut_and_restore_update_each_stream_tree_for_both_servers(self):
+    def test_full_link_cut_and_restore_update_each_stream_tree_for_both_servers(self):
         for server in ("Server1", "Server2"):
-            config = load_topology("topology/topology.xml", server)
+            config = load_topology("topology/topology.xml", server, redundancy="full")
             routes = LiveRoutes(config, server, streams=["video1", "video2"])
             reports = {name: {target["id"]: True for target in routes.targets(name)} for name in config["nodes"]}
             for name in reports:
