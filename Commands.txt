@@ -1,0 +1,34 @@
+CLIENT:
+
+
+cd /home/core/esr/TP2/
+python3 -m src.main 10.0.4.20 -- id C1
+
+cd /home/core/esr/TP2/
+python3 -m src.main 10.0.4.20 -- id C1 -- watch
+
+cd /home/core/esr/TP2/
+python3 -m src.main 10.0.4.20 -- id C1 -- stream videol -- watch
+
+export DISPLAY =: 0.0
+export XAUTHORITY=/home/core/.Xauthority
+
+
+
+SERVER:
+
+
+
+cd /home/core/esr/TP2/
+python3 -m src.main -- controller -- id Server1
+
+cd /home/core/esr/TP2/
+python3 -m src.main -- controller -- id Server1 -- video videos/movie.Mjpeg
+
+cd /home/core/esr/TP2/
+python3 -m src.main -- controller -- id Server1 -- redundancy=minimal -- video videos/movie.Mjpeg
+
+cd /home/core/esr/TP2/
+python3 -m src.main -- controller -- id Server1 \
+-- video videol=videos/movie.Mjpeg \
+-- video video2=videos/movie-2.Mjpeg
