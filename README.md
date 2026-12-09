@@ -209,6 +209,10 @@ distribuição (`python3-tk` em Ubuntu/Debian) e criar um ambiente Python:
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
+
+# in C1 terminal run if thinker DISPLAY is not set:
+export DISPLAY=:0.0
+export XAUTHORITY=/home/core/.Xauthority
 ```
 
 Reiniciar a sessão CORE para carregar a versão atual em todos os agentes. Na
